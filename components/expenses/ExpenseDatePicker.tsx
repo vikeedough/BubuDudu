@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { StyleSheet, View } from "react-native";
 
 import PickerWheel from "@/components/common/PickerWheel";
@@ -76,25 +76,19 @@ export default function ExpenseDatePicker({
         () => (Number.isNaN(value.getTime()) ? new Date() : value),
         [value],
     );
-    const [month, setMonth] = useState(selectedValue.getMonth());
-    const [year, setYear] = useState(selectedValue.getFullYear());
-    const [day, setDay] = useState(selectedValue.getDate());
-
-    useEffect(() => {
-        setMonth(selectedValue.getMonth());
-        setYear(selectedValue.getFullYear());
-        setDay(selectedValue.getDate());
-    }, [selectedValue]);
+    const month = selectedValue.getMonth();
+    const year = selectedValue.getFullYear();
+    const day = selectedValue.getDate();
 
     const years = useMemo(() => {
-        const startYear = Math.min(minYear, selectedValue.getFullYear());
-        const endYear = Math.max(maxYear, selectedValue.getFullYear());
+        const startYear = Math.min(minYear, year);
+        const endYear = Math.max(maxYear, year);
         const items: number[] = [];
         for (let itemYear = startYear; itemYear <= endYear; itemYear += 1) {
             items.push(itemYear);
         }
         return items;
-    }, [maxYear, minYear, selectedValue]);
+    }, [maxYear, minYear, year]);
 
     const days = useMemo(() => {
         const totalDays = daysInMonth(year, month);
@@ -105,17 +99,14 @@ export default function ExpenseDatePicker({
         return items;
     }, [month, year]);
 
-    useEffect(() => {
-        const totalDays = daysInMonth(year, month);
-        if (day > totalDays) setDay(totalDays);
-    }, [day, month, year]);
-
     const commit = (
         nextYear: number,
         nextMonth: number,
         nextDay: number,
     ) => {
-        onChange(new Date(nextYear, nextMonth, nextDay));
+        if (nextYear !== year || nextMonth !== month || nextDay !== day) {
+            onChange(new Date(nextYear, nextMonth, nextDay));
+        }
     };
 
     return (
@@ -134,10 +125,8 @@ export default function ExpenseDatePicker({
                     value={MONTHS[month]}
                     onPick={(pickedMonth) => {
                         const nextMonth = MONTHS.indexOf(pickedMonth);
-                        setMonth(nextMonth);
                         const totalDays = daysInMonth(year, nextMonth);
                         const nextDay = Math.min(day, totalDays);
-                        if (nextDay !== day) setDay(nextDay);
                         commit(year, nextMonth, nextDay);
                     }}
                     width={compact ? 70 : 86}
@@ -153,7 +142,6 @@ export default function ExpenseDatePicker({
                     data={days}
                     value={day}
                     onPick={(pickedDay) => {
-                        setDay(pickedDay);
                         commit(year, month, pickedDay);
                     }}
                     width={compact ? 74 : 92}
@@ -174,10 +162,8 @@ export default function ExpenseDatePicker({
                     data={years}
                     value={year}
                     onPick={(pickedYear) => {
-                        setYear(pickedYear);
                         const totalDays = daysInMonth(pickedYear, month);
                         const nextDay = Math.min(day, totalDays);
-                        if (nextDay !== day) setDay(nextDay);
                         commit(pickedYear, month, nextDay);
                     }}
                     width={compact ? 72 : 90}

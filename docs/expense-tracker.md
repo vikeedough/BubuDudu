@@ -40,6 +40,23 @@ The expense tracker is an offline-first tab for logging shared-space expenses. I
 - Budget rows show only categories with budgets, plus spent amount, budget amount, remaining/over amount, percentage used, and a visual progress bar.
 - When a month has no budgets for the selected scope, the app automatically copies the previous month's budgets for that same scope.
 
+## Expense Date Initialization and Wheels
+
+The daily log's `logAnchorDate` passes directly to `ExpenseModal.initialPaidAt`. On every closed-to-open transition, the form initializes before its children render: an existing expense's `paid_at` takes precedence, otherwise the selected log day is used (or today outside the daily log). Initialization does not run again when props refresh during an open session, so it cannot replace an active draft. Dates use local year/month/day fields; saving converts local midnight to an ISO timestamp, and editing parses that timestamp back into the local calendar day.
+
+Previously the modal initialized in a passive effect, then `ExpenseDatePicker` copied the date into separate month/day/year state in another effect. Wheels could therefore mount on the previous session's date before receiving the selected day. `PickerWheel` also unconditionally snapped after settling, animated controlled-value feedback, and treated programmatic momentum completion as user input. This allowed redundant scrolling, visible iOS jumps, and stale selections feeding back into the form.
+
+`ExpenseDatePicker` now derives its columns directly from the controlled date and emits only changed calendar days. Month/year changes still clamp invalid days, including leap days. The shared wheel mounts with its initial content offset, keeps that prop stable, tracks scrolling in refs without state updates, and only corrects an offset when needed. iOS controlled-value synchronization is nonanimated; Android retains animated synchronization. Programmatic/duplicate momentum completions are ignored, pending settle timers are cleared at gesture boundaries, and delayed settling reads the current selection/callback. The modal's fade, layout, and parent-scroll interaction lock remain unchanged.
+
+Focused regression checks:
+
+```sh
+npm test -- --runInBand tests/integration/expense-dates-ui.test.tsx
+npx eslint components/common/PickerWheel.tsx components/expenses/ExpenseDatePicker.tsx components/expenses/ExpenseModal.tsx tests/integration/expense-dates-ui.test.tsx
+```
+
+Run the date regressions with `TZ=Asia/Singapore` and `TZ=America/Los_Angeles` set before starting Jest to cover positive and negative UTC offsets. Tests cover both platform paths, per-open initialization, draft preservation, editing/saving, leap-day clamping, initial offsets, slow drags, flings, duplicate/programmatic events, and stable wheel mounts. Native rendering still requires an iPhone check: navigate across days/months/years, repeatedly open/cancel Add expense, spin each wheel slowly and quickly, and save/reopen both new and existing expenses. Confirm the selected day, absence of flicker/jumps, and parent scrolling after each wheel settles; repeat a brief Android smoke check.
+
 ## App Files
 
 - `app/(tabs)/(expenses)/expenses.tsx`
