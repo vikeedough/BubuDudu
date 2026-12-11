@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector, ScrollView } from "react-native-gesture-handler";
 
 import CustomText from "@/components/CustomText";
@@ -45,7 +45,6 @@ export default function PickerWheel<T extends string | number>({
     const inGestureRef = useRef(false);
     const isDraggingRef = useRef(false);
     const isMomentumRef = useRef(false);
-    const hasMountedRef = useRef(false);
     const finalizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const touchEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const onInteractionStartRef = useRef(onInteractionStart);
@@ -63,15 +62,24 @@ export default function PickerWheel<T extends string | number>({
         const found = data.findIndex((item) => item === value);
         return found < 0 ? 0 : found;
     }, [data, value]);
+    const initialOffset = useRef({ x: 0, y: index * ITEM_H }).current;
+    const offsetYRef = useRef(initialOffset.y);
+    const selectionRef = useRef({ data, value, onPick });
 
     useEffect(() => {
-        if (!isDraggingRef.current && !isMomentumRef.current) {
+        selectionRef.current = { data, value, onPick };
+    }, [data, onPick, value]);
+
+    useEffect(() => {
+        const offsetY = index * ITEM_H;
+        if (!isDraggingRef.current && !isMomentumRef.current &&
+            Math.abs(offsetYRef.current - offsetY) > 0.5) {
+            offsetYRef.current = offsetY;
             ref.current?.scrollTo({
-                y: index * ITEM_H,
-                animated: hasMountedRef.current,
+                y: offsetY,
+                animated: Platform.OS !== "ios",
             });
         }
-        hasMountedRef.current = true;
     }, [index]);
 
     useEffect(() => {
@@ -133,14 +141,19 @@ export default function PickerWheel<T extends string | number>({
     );
 
     const settleFromOffsetY = (offsetY: number) => {
+        const selection = selectionRef.current;
         const nextIndex = clamp(
             Math.round((offsetY + 0.001) / ITEM_H),
             0,
-            data.length - 1,
+            selection.data.length - 1,
         );
-        ref.current?.scrollTo({ y: nextIndex * ITEM_H, animated: false });
-        const nextValue = data[nextIndex];
-        if (nextValue !== value) onPick(nextValue);
+        const snappedY = nextIndex * ITEM_H;
+        offsetYRef.current = snappedY;
+        if (Math.abs(offsetY - snappedY) > 0.5) {
+            ref.current?.scrollTo({ y: snappedY, animated: false });
+        }
+        const nextValue = selection.data[nextIndex];
+        if (nextValue !== selection.value) selection.onPick(nextValue);
     };
 
     return (
@@ -158,6 +171,7 @@ export default function PickerWheel<T extends string | number>({
                         },
                     } : {})}
                     ref={ref}
+                    contentOffset={initialOffset}
                     showsVerticalScrollIndicator={false}
                     bounces={false}
                     decelerationRate="fast"
@@ -166,24 +180,33 @@ export default function PickerWheel<T extends string | number>({
                     contentContainerStyle={styles.wheelContent}
                     nestedScrollEnabled={nestedScrollEnabled}
                     simultaneousHandlers={parentScrollRef}
+                    onScroll={(event) => {
+                        offsetYRef.current = event.nativeEvent.contentOffset.y;
+                    }}
+                    scrollEventThrottle={16}
                     onTouchStart={beginInteraction}
                     onTouchEnd={queueTouchEnd}
                     onTouchCancel={queueTouchEnd}
                     onScrollBeginDrag={() => {
+                        clearFinalizeTimer();
                         isDraggingRef.current = true;
                         beginInteraction();
                     }}
                     onMomentumScrollBegin={() => {
+                        if (!inGestureRef.current) return;
                         isMomentumRef.current = true;
                         clearFinalizeTimer();
                         clearTouchEndTimer();
                     }}
                     onMomentumScrollEnd={(event) => {
+                        if (!inGestureRef.current) return;
+                        clearFinalizeTimer();
                         isMomentumRef.current = false;
                         settleFromOffsetY(event.nativeEvent.contentOffset.y);
                         endInteraction();
                     }}
                     onScrollEndDrag={(event) => {
+                        clearFinalizeTimer();
                         isDraggingRef.current = false;
                         const offsetY = event.nativeEvent.contentOffset.y;
                         const velocityY = Math.abs(
@@ -196,7 +219,6 @@ export default function PickerWheel<T extends string | number>({
                             return;
                         }
 
-                        clearFinalizeTimer();
                         finalizeTimerRef.current = setTimeout(() => {
                             if (!isMomentumRef.current) {
                                 settleFromOffsetY(offsetY);
