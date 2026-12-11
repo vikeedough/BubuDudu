@@ -1,9 +1,10 @@
-import { PropsWithChildren, useCallback, useEffect, useState } from "react";
+import { PropsWithChildren, useCallback, useEffect, useRef, useState } from "react";
 
 import { supabase } from "@/api/clients/supabaseClient";
 import { Profile } from "@/api/endpoints/types";
 import { AuthContext } from "@/hooks/useAuthContext";
 import { useCalendarStore } from "@/stores/CalendarStore";
+import { useGalleryStore } from "@/stores/GalleryStore";
 import { getCachedProfile, upsertCachedProfile } from "@/utils/offline/local-db";
 import { getIsOnline } from "@/utils/offline/network";
 import { getSpaceId } from "@/utils/secure-store";
@@ -12,6 +13,7 @@ import { clearWidgetPrivateData, reportWidgetError } from "@/widgets/calendar/sy
 import type { Session } from "@supabase/supabase-js";
 
 export default function AuthProvider({ children }: PropsWithChildren) {
+    const galleryAccountRef = useRef<string | null>(null);
     const [session, setSession] = useState<Session | null>(null);
     const [profile, setProfile] = useState<Profile | null>(null);
     const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -21,6 +23,8 @@ export default function AuthProvider({ children }: PropsWithChildren) {
         let currentUserId: string | null = null;
         const acceptSession = (next: Session | null) => {
             const nextUserId = next?.user.id ?? null;
+            if (galleryAccountRef.current !== nextUserId) useGalleryStore.getState().clear();
+            galleryAccountRef.current = nextUserId;
             if (nextUserId !== currentUserId || !next) {
                 useCalendarStore.getState().clear();
                 if (currentUserId || !next) void clearWidgetPrivateData().catch(reportWidgetError);

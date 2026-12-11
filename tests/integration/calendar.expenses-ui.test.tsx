@@ -9,6 +9,8 @@ import ExpenseDatePicker from "@/components/expenses/ExpenseDatePicker";
 import ExpenseFloatingActionMenu from "@/components/expenses/ExpenseFloatingActionMenu";
 import ExpenseModal from "@/components/expenses/ExpenseModal";
 
+import { scrollPickerWheel } from "../helpers/pickerWheel";
+
 import type { ExpenseCategory } from "@/api/endpoints/types";
 
 jest.mock("react-native-gesture-handler", () => ({
@@ -20,12 +22,13 @@ jest.mock("react-native-gesture-handler", () => ({
 jest.mock("@/assets/svgs/plus.svg", () => "SvgMock");
 function settle(view: ReturnType<typeof render>, wheelIndex: number, itemIndex: number) {
     const wheel = view.UNSAFE_getAllByType(PickerWheel)[wheelIndex];
-    fireEvent(wheel.findByType(ScrollView), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: itemIndex * 30 } } });
+    scrollPickerWheel(wheel.findByType(ScrollView), itemIndex);
 }
 it("Expenses retains its default wheel dimensions, Today label, leap-day clamping, year range and interaction callbacks", () => {
     jest.useFakeTimers(); jest.setSystemTime(new Date(2024, 0, 31, 12));
     const onChange = jest.fn(), start = jest.fn(), end = jest.fn();
-    const view = render(<ExpenseDatePicker value={new Date(2024, 0, 31)} minYear={2024} maxYear={2025} onChange={onChange} onInteractionStart={start} onInteractionEnd={end} />);
+    const props = { minYear: 2024, maxYear: 2025, onChange, onInteractionStart: start, onInteractionEnd: end };
+    const view = render(<ExpenseDatePicker {...props} value={new Date(2024, 0, 31)} />);
     expect(view.getByText("Today")).toBeTruthy();
     const wheels = view.UNSAFE_getAllByType(PickerWheel);
     expect(wheels.map((wheel) => wheel.props.width)).toEqual([86, 92, 90]);
@@ -33,6 +36,7 @@ it("Expenses retains its default wheel dimensions, Today label, leap-day clampin
     settle(view, 0, 1); // February clamps Jan 31 to leap day
     expect(start).toHaveBeenCalledTimes(1); expect(end).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith(new Date(2024, 1, 29));
+    view.rerender(<ExpenseDatePicker {...props} value={onChange.mock.calls[0][0]} />);
     settle(view, 2, 1); // 2025 clamps Feb 29 to Feb 28
     expect(onChange).toHaveBeenLastCalledWith(new Date(2025, 1, 28));
 });
@@ -88,8 +92,8 @@ it("24-hour time wheels support zero and upper bounds through scroll and accessi
     expect(view.getByLabelText("Minute").props.accessibilityValue.text).toBe("00");
     fireEvent(view.getByLabelText("Hour"), "accessibilityAction", { nativeEvent: { actionName: "decrement" } });
     expect(view.getByLabelText("Hour").props.accessibilityValue.now).toBe(0);
-    fireEvent(view.getByLabelText("Hour"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 23 * 30 } } });
-    fireEvent(view.getByLabelText("Minute"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 59 * 30 } } });
+    scrollPickerWheel(view.getByLabelText("Hour"), 23);
+    scrollPickerWheel(view.getByLabelText("Minute"), 59);
     expect(view.getByLabelText("Hour").props.accessibilityValue.text).toBe("23");
     expect(view.getByLabelText("Minute").props.accessibilityValue.text).toBe("59");
     fireEvent(view.getByLabelText("Minute"), "accessibilityAction", { nativeEvent: { actionName: "increment" } });

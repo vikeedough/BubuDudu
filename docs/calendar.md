@@ -218,6 +218,8 @@ docker run --rm -v "${PWD}:/workspace" -w /workspace denoland/deno:2.5.6 deno li
 
 ## Interactive month paging validation
 
+Calendar date/time wheel tests use `tests/helpers/pickerWheel.ts` to simulate drag start/end and momentum start/end. The shared picker ignores momentum callbacks outside a user gesture, so a bare programmatic `momentumScrollEnd` must not select a date or time.
+
 The scoped pager tests use a Calendar-only controlled Reanimated mock to inspect continuous translation and deliberately complete/cancel animations. They cover prepared grids/indicators, width-relative distance/flick decisions, cancellation, exactly-one commit, locked rapid input/arrows, selected-date/agenda coherence, rebuilt neighbors and stale completions after navigation/resize/unmount. Hook tests cover bounded neighbor data, refresh invalidation, failures/offline behavior and stale results. The shared/global Jest setup is unchanged.
 
 Validation: 92 targeted Jest tests in six suites passed; Calendar scoped TypeScript, scoped ESLint and `git diff --check` passed. A focused transform with the existing Expo/Reanimated Babel configuration produced 11 pager worklets, confirming the gesture/animation callbacks are workletized. No production bundle, backend deployment or native-device QA was performed for this interaction-only change.

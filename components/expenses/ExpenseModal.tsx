@@ -113,7 +113,8 @@ export default function ExpenseModal({
     const [currency, setCurrency] = useState(DEFAULT_EXPENSE_CURRENCY);
     const [categoryId, setCategoryId] = useState("");
     const [paidBy, setPaidBy] = useState("");
-    const [paidAt, setPaidAt] = useState(new Date());
+    const [paidAt, setPaidAt] = useState(() => getInitialDate(expense, initialPaidAt));
+    const [wasOpen, setWasOpen] = useState(false);
     const [isTitleInputFocused, setIsTitleInputFocused] = useState(false);
     const [isCurrencyDropdownOpen, setIsCurrencyDropdownOpen] = useState(false);
     const [currencyDropdownPosition, setCurrencyDropdownPosition] = useState<{
@@ -163,9 +164,12 @@ export default function ExpenseModal({
     const showTitleSuggestions =
         isTitleInputFocused && titleSuggestions.length > 0;
 
-    useEffect(() => {
-        if (!isOpen) return;
-
+    // Initialize before rendering the wheels, once per open, so neither a stale
+    // date nor refreshed props can overwrite the user's current draft.
+    if (isOpen !== wasOpen) {
+        setWasOpen(isOpen);
+    }
+    if (isOpen && !wasOpen) {
         setTitle(expense?.title ?? "");
         setAmount(expense ? String(expense.amount) : "");
         setIsCalculatorOpen(false);
@@ -178,13 +182,18 @@ export default function ExpenseModal({
         setCurrencyDropdownPosition(null);
         setIsCategoryDropdownOpen(false);
         setCategoryDropdownPosition(null);
-        datePickerInteractionCountRef.current = 0;
         setIsDatePickerInteracting(false);
+    }
 
-        requestAnimationFrame(() => {
+    useEffect(() => {
+        if (!isOpen) return;
+        datePickerInteractionCountRef.current = 0;
+
+        const frame = requestAnimationFrame(() => {
             scrollViewRef.current?.scrollTo({ y: 0, animated: false });
         });
-    }, [currentUserId, expense, initialPaidAt, isOpen]);
+        return () => cancelAnimationFrame(frame);
+    }, [isOpen]);
 
     useEffect(() => {
         return () => {
