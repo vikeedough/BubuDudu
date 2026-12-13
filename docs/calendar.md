@@ -15,22 +15,24 @@ Calendar colours are semantic keys into `constants/colors.ts`, not user-entered 
 - `app/(tabs)/(calendar)/calendar.tsx`: fourth tab, month navigation, a 42-day grid, selected-day agenda, event detail, and edit/delete scope selection.
 - `components/calendar/`: month grid, Singapore-today header and compact event editor using CustomText, the existing Expenses date wheel, shared time wheels, CenteredModal and ModalActionButtons, colour tokens, radii, and shadows.
 - `api/endpoints/calendar.ts`: paginated Supabase queries and writes. `stores/CalendarStore.ts`: Zustand session window cache, loading/errors, stale-request protection, and mutations.
-- `hooks/useCalendarRealtime.ts`: space-filtered subscriptions on both Calendar tables. Refresh on subscription/reconnection, app foreground, network recovery, and pull-to-refresh. Auth cleanup clears the store and removes subscriptions.
+- `hooks/useCalendarRealtime.ts`: space-filtered subscriptions on both Calendar tables, now mounted once for the authenticated app by `CalendarWidgetProvider`. Refresh on subscription/reconnection, app foreground, network recovery, and pull-to-refresh. Auth cleanup clears the store and removes subscriptions.
 - `supabase/functions/_shared/calendar.ts`: dependency-free types, validation, Singapore date arithmetic, RRULE expansion and digest selection, shared by Expo and Deno. `types/calendar.ts` and `utils/calendar.ts` expose it to the app.
 
 `CalendarEvent` is the persisted master. `CalendarOccurrence` is derived for a date range after exceptions. A day may show multiple occurrences of a long recurring event; these are distinct logical occurrences, not duplicate rows. All-day end dates are inclusive; timed ends are exclusive. Timed events always need an end later than the start.
 
 Calendar V1 uses `Asia/Singapore` throughout (including when the device is abroad). Timezone is stored and constrained. It is online-writeable; there is no Calendar outbox or persistent offline cache. Existing features' offline behaviour is unchanged. Failed writes keep the editor open. Valid cached windows can be revisited offline without a request. Uncached/stale windows need a connection; failed refreshes retain cached content and show an explicit connection message.
 
+Widgets additionally persist a minimal rendered snapshot, described below. This is not a persistent Calendar master cache or outbox.
+
 The Calendar header follows Expenses spacing/type and shows today's Singapore date as `Sunday, 4th October 2026`, independent of the selected day; it updates at Singapore midnight and on app foreground. The same shared `FloatingAddButton` drives Calendar's direct add action and Expenses' existing budget/menu controls. Empty days say `No events planned!`.
 
 The white `CalendarEventDetails` modal groups the title, weekday/ordinal English date (or multi-day range), 24-hour times/All day, repeat/end metadata and advance reminder. It exposes Edit/Delete, with no colour, description or Close control. Backdrop and Android Back dismiss; the backdrop is a sibling behind the content so inside taps do not dismiss. Other `CenteredModal` callers keep their previous dismissal behaviour.
 
-Month navigation uses a clipped, measured-width three-page pager: previous/current/next month all reuse the same 42-day grid renderer. Gesture Handler drives a Reanimated shared translation on the UI thread: `translateX = -width + dragX`. The grid follows a held finger continuously and remains at the dragged position when the finger pauses. No React state updates or data requests occur per pan frame. All pages retain weekday headings, palette dots, date styles and stable height; only the current page is interactive/accessibility-visible.
+Month navigation uses a clipped, measured-width three-page pager: previous/current/next month all reuse the same 42-day grid renderer. Gesture Handler drives a Reanimated shared translation on the UI thread: `translateX = -width + dragX`. The grid follows a held finger continuously and remains at the dragged position when the finger pauses. No React state updates or data requests occur per pan frame. All pages retain weekday headings, weekly event-title segments, date styles and stable height; only the current page is interactive/accessibility-visible.
 
 Horizontal intent activates after 5% of width (bounded to 12–24px); the same pre-activation vertical threshold lets normal screen scrolling win. Release commits at 28% of width, or a flick travelling at least 6% of width with same-direction velocity of two widths/second. Vertical-dominant/tiny/cancelled drags snap back without changing month/selection/agenda. Both commit and snap-back use a non-overshooting 220ms cubic-out timing animation. Arrows use the same transition; before initial width measurement they retain direct navigation.
 
-Only a completed transition calls the canonical `changeMonth`, selecting the destination month's first day and updating the agenda through one month/selected-date state update. Neighbor previews already highlight their deterministic first-day selection, so the incoming page does not acquire its highlight after settling. Shared idle/drag/settle/await-reset phases block conflicting arrows, date taps and repeated pans. Transition tickets and source month/width checks reject duplicate or stale completion, including after external navigation/resize/unmount. Adjacent-month date-cell taps retain the existing month/selection update.
+Only a completed transition calls the canonical `changeMonth`, selecting the destination month's first day and updating the agenda through one month/selected-date state update. Neighbor previews already highlight their deterministic first-day selection, so the incoming page does not acquire its highlight after settling. Shared idle/drag/settle/await-reset phases block conflicting arrows, date taps and repeated pans. Transition tickets and committed layout revisions reject duplicate or stale completions, including after external navigation, resize or unmount. Adjacent-month date-cell taps retain the existing month/selection update.
 
 Pages use stable month keys in three fixed physical slots (absolute month number modulo three). Their visual previous/current/next positions are UI-thread translations, rather than React child reordering. At completion, the destination remains in its original physical slot and the track stays at its settled offset while React commits month/selection/agenda and replaces the offscreen neighbor. After that layout commit, one worklet changes the centered-slot value and clears the drag offset together. The destination's screen position and highlight remain identical before/after reset. Arrows use this same path; timing, thresholds, cancellation and cache behavior are unchanged.
 
@@ -216,6 +218,8 @@ docker run --rm -v "${PWD}:/workspace" -w /workspace denoland/deno:2.5.6 deno li
 
 ## Interactive month paging validation
 
+Calendar date/time wheel tests use `tests/helpers/pickerWheel.ts` to simulate drag start/end and momentum start/end. The shared picker ignores momentum callbacks outside a user gesture, so a bare programmatic `momentumScrollEnd` must not select a date or time.
+
 The scoped pager tests use a Calendar-only controlled Reanimated mock to inspect continuous translation and deliberately complete/cancel animations. They cover prepared grids/indicators, width-relative distance/flick decisions, cancellation, exactly-one commit, locked rapid input/arrows, selected-date/agenda coherence, rebuilt neighbors and stale completions after navigation/resize/unmount. Hook tests cover bounded neighbor data, refresh invalidation, failures/offline behavior and stale results. The shared/global Jest setup is unchanged.
 
 Validation: 92 targeted Jest tests in six suites passed; Calendar scoped TypeScript, scoped ESLint and `git diff --check` passed. A focused transform with the existing Expo/Reanimated Babel configuration produced 11 pager worklets, confirming the gesture/animation callbacks are workletized. No production bundle, backend deployment or native-device QA was performed for this interaction-only change.
@@ -244,6 +248,16 @@ Validation: 102 targeted Jest tests in six suites passed; Calendar scoped TypeSc
 
 ## Pager handoff validation
 
+### Rapid swipe recovery (13 December 2026)
+
+The original pan was rebuilt on every render. A retained handler could finish against an old month, enter the awaiting-commit phase and have its JS commit rejected without a new layout to release it. An interrupted timing animation could also leave the settling phase locked. Both cases reproduce with controlled callbacks. Both would block measured arrows too, so the exact ordering behind swipe-only failures on Android still needs device verification.
+
+The pan now stays registered across month changes. Touch-down records eligibility without acquiring the drag lock. Activation, updates and finalization require the same ticket. A touch starting during settle or handoff stays rejected through recenter. Failure before activation does nothing. Cancellation of an owned drag snaps back. A new begin after a missing terminal event recovers the abandoned drag. Only the owning timing callback can recover an interruption. JS accepts each successful transition once against the UI layout revision captured at settle. The coordinated reset ignores older revisions. Today supersedes a pending swipe even when the month stays the same.
+
+The swipe suite controls animation, JS and UI callbacks separately. On Android, repeat rapid same-direction and alternating swipes across a year boundary, then try arrows, another swipe and Today mid-settle. Check the first-day selection, agenda, held drag, snap-back and cached returns for stalls, flashes or reloads.
+
+### Existing handoff checks
+
 The Calendar-only animation mock can defer JS completion and UI reset separately. Swipe and arrow tests verify the destination's prepared first-day highlight, unchanged screen position before/after React commit and recenter, retained page instance, atomic canonical month/selection renders, immediate cached agenda, correct rebuilt neighbor/range, cancellation and Oct → Nov → Oct request reuse. The cache store, prefetch hook and backend are unchanged by this handoff refinement.
 
 ```sh
@@ -256,3 +270,382 @@ git diff --check
 Physical-device verification is required to confirm absence of a single-frame native rendering jitter; the tests exercise state/worklet order, not Fabric's native frame scheduling. Verify slow swipes, quick flicks, arrow navigation, snap-back and repeated Oct → Nov → Oct on Android, watching the destination's first-day highlight and agenda at the final settling frame. No backend deployment is required.
 
 Validation: 104 targeted Jest tests in six suites passed, including both delayed swipe/arrow handoffs and the existing cache regression suite. Calendar scoped TypeScript, scoped ESLint and `git diff --check` passed. No physical-device verification was performed.
+
+## Singapore public holidays (2026–2027)
+
+Official source: [Singapore Ministry of Manpower public holidays](https://www.mom.gov.sg/employment-practices/public-holidays), verified 5 October 2026. `data/singaporePublicHolidays.ts` checks in 26 records with source metadata: date, name, optional `observedFor`, and `source: "MOM"`. These include only the replacement days MOM explicitly lists, with `(Observed)` in their titles. MOM describes the Sunday replacements as public holidays when the employee's rest day falls on that Sunday; these are shown as requested system Calendar dates, not individualized employment entitlements.
+
+| Date | Holiday |
+| --- | --- |
+| 2026-01-01 | New Year's Day |
+| 2026-02-17 | Chinese New Year |
+| 2026-02-18 | Chinese New Year |
+| 2026-03-21 | Hari Raya Puasa |
+| 2026-04-03 | Good Friday |
+| 2026-05-01 | Labour Day |
+| 2026-05-27 | Hari Raya Haji |
+| 2026-05-31 | Vesak Day |
+| 2026-06-01 | Vesak Day (Observed), for 31 May |
+| 2026-08-09 | National Day |
+| 2026-08-10 | National Day (Observed), for 9 August |
+| 2026-11-08 | Deepavali |
+| 2026-11-09 | Deepavali (Observed), for 8 November |
+| 2026-12-25 | Christmas Day |
+| 2027-01-01 | New Year's Day |
+| 2027-02-06 | Chinese New Year |
+| 2027-02-07 | Chinese New Year |
+| 2027-02-08 | Chinese New Year (Observed), for 7 February |
+| 2027-03-10 | Hari Raya Puasa |
+| 2027-03-26 | Good Friday |
+| 2027-05-01 | Labour Day |
+| 2027-05-17 | Hari Raya Haji |
+| 2027-05-20 | Vesak Day |
+| 2027-08-09 | National Day |
+| 2027-10-28 | Deepavali |
+| 2027-12-25 | Christmas Day |
+
+`getSingaporePublicHolidays(startDate, endDate)` is inclusive and validates both date bounds. `utils/calendar-display.ts` wraps user occurrences and holidays in a discriminated display union. Persisted `CalendarEvent`, recurrence expansion, Supabase writes, RLS and server/digest types stay unchanged. The month renderer merges holidays independently for all three prepared pages, so holidays are visible even before a neighbor fetch succeeds. Selected-day agenda items show `Public holiday · All day`; `CalendarHolidayDetails` uses the existing white `CenteredModal`, dismissible via backdrop/Android Back, with just title, human-readable date and `Singapore Public Holiday`. It has no edit/delete, recurrence, reminder or description controls. Holidays consistently use `Colors.orange`; user-event colours are retained.
+
+Holiday data is app-only. It produces no database rows, realtime messages, exceptions, reminders or Telegram digest entries. User events and holidays can coexist on a date. Runtime Calendar availability never depends on MOM's website.
+
+### Annual maintenance
+
+MOM publishes the next year's public holidays annually. When a new year is published:
+
+1. Verify every date/name and explicitly listed replacement against MOM's official page; check any later announced corrections. Do not derive additional Mondays from Saturdays or Sundays.
+2. Add the year to `singaporePublicHolidays` and `singaporeHolidaySource.years`; update `verifiedOn` and the coverage table above. Link the original date through `observedFor` for each listed replacement and label it `(Observed)`.
+3. Add the exact expected dates to `tests/utils/calendar-holidays.test.ts`, and update the expected total. Preserve validation that every record is a real `YYYY-MM-DD` date, names are nonempty, date/name pairs are unique, and observed dates map to the correct originals. Add a year-boundary widget test if needed.
+4. Run the holiday/widget/Calendar tests and both native builds, then release a native app update. Widget snapshots copy the checked-in holidays; users must open the updated app to publish the new dataset to an existing widget. No backend migration or runtime scraping is needed.
+
+## Home-screen Calendar widget
+
+### Investigated native baseline and compatibility
+
+Installed Expo **54.0.30**, React Native **0.81.5**, React **19.1.0**, Expo Router **6.0.21**, new architecture enabled. `package.json` requests Expo `^54.0.30` and RN `0.81.5`; this change does not upgrade the SDK. Identifiers remain:
+
+| Variant | Scheme | Android/iOS application ID | WidgetKit extension | App Group |
+| --- | --- | --- | --- | --- |
+| Prod | bubududu | com.vikeedough.bubududu | com.vikeedough.bubududu.calendarwidget | group.com.vikeedough.bubududu.calendar |
+| Dev | bubududu-dev | com.vikeedough.bubududu.dev | com.vikeedough.bubududu.dev.calendarwidget | group.com.vikeedough.bubududu.dev.calendar |
+
+The repository includes native project snapshots (Android is also ignored for new files), while `installbubududu.command` already uses `expo prebuild --clean`. Config/plugins and the local module are the source for widgets; generated-native churn is not part of this change. New npm pre-run hooks apply non-clean, platform-specific prebuild before the Android/iOS run scripts. `.easignore` carries the existing ignore rules and excludes both root native folders from EAS archives so cloud builds run prebuild and receive the widget target. It retains `modules/calendar-widget/android/` and `modules/calendar-widget/ios/` source. See [Expo's .easignore/prebuild documentation](https://docs.expo.dev/build-reference/easignore/).
+
+Official [`expo-widgets`](https://docs.expo.dev/versions/v55.0.0/sdk/widgets/) begins with SDK 55 and is not bundled in SDK 54. Rather than upgrading the whole app, iOS uses a small local Expo module plus SwiftUI/WidgetKit config plugin. Android uses pinned **react-native-android-widget 0.22.1**, whose published peer dependency is Expo `>=54.0.0`. Pinned **expo-modules-core 3.0.29** makes the existing SDK-54 native module bridge dependency explicit; this was already the installed transitive version. The local Android module depends on **androidx.work:work-runtime-ktx 2.10.1** for Singapore midnight scheduling. No background Supabase task/push infrastructure was present or added.
+
+### Shared data and refresh architecture
+
+The [interactive widget guide](#interactive-calendar-widgets) describes current sizing, coverage, refresh and navigation. Small shows today's date and up to two agenda items. Medium and large use the full month grid. A synchronized empty day shows `No events planned!` in the agenda. A missing month prompts the user to sync. Signed-out widgets link to login and show no private titles.
+
+Widgets use the existing cream `backgroundPink`, olive `darkGreenText`, warm `brownText`, semantic Calendar colours, rounded treatment and bundled Raleway fonts. Titles/time labels truncate when space is tight. Android adapts by width/height; iOS supports `systemSmall`, `systemMedium` and `systemLarge`.
+
+### iOS implementation and rollover
+
+`plugins/with-calendar-widget.js` generates an embedded `BubuDuduCalendarWidget` target with sources from `widgets/calendar/ios/CalendarWidget.swift`, palette constants generated from `constants/colors.ts`, Raleway regular/bold resources, App Group entitlements, WidgetKit/SwiftUI frameworks and signing settings. It configures EAS's extension metadata so the extension and App Group can be provisioned. Host and extension share a variant-specific App Group. `modules/calendar-widget/ios/CalendarWidgetModule.swift` atomically writes the minimal JSON payload and asks WidgetKit to reload its timeline. Widget code has no Expo JS runtime, auth session, Supabase client or asynchronous network queries.
+
+WidgetKit generates 35 local entries from one on-disk payload. Each entry uses the actual Singapore date and the pinned month if present. WidgetKit requests another timeline after the last interval. Reload timing remains under OS control.
+
+### Android implementation and rollover
+
+The package's Expo plugin registers the resizable widget receiver/XML and Raleway fonts. The custom `index.ts` retains `expo-router/entry` and registers the widget task **only on Android**. `CalendarWidget.android.tsx` renders through RemoteViews primitives. `android-task.tsx` handles add/update/resize using only the stored minimal data and the pure builder; it computes the current Singapore date at task time, independent of the saved timeline date. The app explicitly redraws existing instances after snapshot writes, reading current storage at render time and serializing redraws across ownership changes.
+
+The plugin requests a 30-minute update period. The local module additionally schedules a one-time WorkManager update for the next Singapore midnight, sends the supported app-widget update broadcast, and the headless task schedules the next midnight after rendering. WorkManager survives ordinary process death; Android Doze, OEM battery policies or a user force-stop can defer/suppress background work. Exact midnight delivery is not guaranteed by Android. App foreground/reconnect and the launcher periodic refresh recover it using the correct date. No exact-alarm permission or background cloud query is needed.
+
+Add the widget manually by long-pressing the Android launcher, choosing Widgets → BubuDudu Calendar and resizing. On iOS, long-press Home Screen → Add Widget → BubuDudu Calendar → choose size. Android 0.22.1 has `requestPinWidget`; this implementation documents manual addition and never forces a pin dialog on startup.
+
+### Taps, auth and privacy
+
+Ordinary widget content links to `bubududu://calendar-widget` (or `bubududu-dev://calendar-widget`). The native module supplies the built application's URL from generated Android resources/iOS Info.plist, including before the first snapshot, so a dev widget never accidentally targets prod due to Metro's runtime config. `app/calendar-widget.tsx` waits for auth, redirects signed-out users to login and signed-in users to the Calendar tab. Item/grid links add validated `?date=YYYY-MM-DD`; Calendar selects that date/month. Event taps select their date rather than automatically opening an event details modal. The same routing works for holiday links. Invalid dates are ignored. iOS small widgets have one whole-widget tap target; row/day Links are supplied in medium/large families.
+
+Only the minimal rendered items/holiday data, date/month/timeline metadata and a Calendar URL cross the bridge. Descriptions, recurrence masters/rules, exceptions, reminder settings, account IDs, Supabase URLs/credentials and auth/session tokens are excluded. The account/space ownership marker lives separately in app-only AsyncStorage. Android atomically stores payload JSON in `Context.noBackupFilesDir`; iOS atomically stores it in the App Group container with backup exclusion, preventing old widget payload restoration by device backups. Dev/prod storage is separate.
+
+The sign-out button clears private widget data before signing out, and the auth lifecycle also clears on logout/account replacement and clears the Calendar cache. Ownership generation increments synchronously; queued/stale publishers cannot restore a prior account's events. The native file becomes a signed-out payload and Android redraws/WidgetKit reloads are requested. System launchers/WidgetKit may briefly display their already-rendered cached image until they process the reload; the app cannot synchronously force OS-owned pixels to disappear. Same-account cold startup retains its last synchronized snapshot until refresh succeeds; a different owner starts with a safe empty state.
+
+### Freshness limitation
+
+If the app is fully terminated and the partner creates/edits/deletes an event, the widget may not reflect it until the main app next synchronizes. Native/headless updates roll dates from **known cached data only**. They never query Supabase. Outside the bounded window the widget requests synchronization. Within the window it includes holidays from the checked-in years. There is no promise of realtime or unlimited future recurrence expansion. iOS refreshes are OS-budgeted, Android background updates can be delayed, and an Android force-stop requires reopening the app. Development clients rely on Metro for headless JS; use preview/production builds for killed-app/offline Android widget QA. Expo Go is unsupported for widgets.
+
+### Native rebuild commands
+
+Android development (PowerShell; JDK 17 and the SDK/NDK installed):
+
+```powershell
+npm ci
+# Only if the shell's ANDROID_HOME does not already point at the SDK directory:
+$env:ANDROID_HOME = 'C:\Users\David\AppData\Local\Android\Sdk'
+npm run prebuild:android:dev
+Push-Location android
+.\gradlew.bat :app:assembleDebug -PreactNativeArchitectures=arm64-v8a --console=plain
+Pop-Location
+# Installs on a selected connected device; pre-run hook reapplies config:
+npm run android:dev
+```
+
+Android production/preview: `npm run prebuild:android:prod`, then `npm run android:prod` for a local device, or `npx eas-cli build --platform android --profile preview` / `--profile production` for a cloud native build. A bundled preview/production build is needed for reliable killed-app headless updates. EAS generates native projects via `.easignore`. No cloud build/upload was run for this task.
+
+iOS requires macOS, Xcode, CocoaPods, an Apple developer team and App Group capability/provisioning for the selected host/extension identifiers:
+
+```sh
+npm ci
+npm run prebuild:ios:prod
+npx pod-install
+npm run ios:prod -- --device --configuration Release
+# Development alternative:
+npm run prebuild:ios:dev
+npx pod-install
+npm run ios:dev -- --device
+```
+
+For a clean native rebuild using the existing installer workflow: `npx cross-env APP_VARIANT=prod expo prebuild --clean --platform ios`, then `npx cross-env APP_VARIANT=prod expo run:ios --device --configuration Release`. The existing `installbubududu.command` remains valid. In Xcode, open the generated `.xcworkspace`, verify both host and `BubuDuduCalendarWidget` target use your team and their matching App Group capability, then build/archive the **host app scheme**; the extension is a target dependency and embedded product. If using EAS: `npx eas-cli build --platform ios --profile development` or `--profile production`. The plugin exposes extension provisioning metadata; register/allow the selected App Group if prompted by Apple/EAS. These signing/build steps were not executed on this Windows host.
+
+### Validation and physical-device checklist
+
+Automated commands:
+
+```sh
+npm test -- --runInBand
+npx tsc --noEmit -p tsconfig.calendar.json
+npm run validate:widgets:ios
+npx expo export --platform android --platform ios --output-dir .expo/calendar-widget-bundles
+npx --yes deno test supabase/functions/_shared/calendar.test.ts supabase/functions/calendar-digest/digest.test.ts supabase/functions/expense-report/report.test.ts
+git diff --check
+```
+
+`scripts/validate-ios-calendar-widget.cjs` runs Expo's actual config mod compiler in an ignored isolated copy, twice for each dev/prod variant. It asserts target uniqueness, source/resource/framework references, host dependency and extension embedding, signing settings, App Group metadata, font files and supported families. This checks native configuration generation on Windows; it does **not** compile Swift, run CocoaPods or verify rendering. Expo's CLI refuses iOS prebuild on Windows, so use macOS for a real iOS build.
+
+Validation on 5 October 2026: **483 Jest tests in 46 suites passed**; **32 Deno Calendar/digest/Finance tests passed** with mocked sends; Calendar/widget TypeScript passed; both Android/iOS production Hermes JavaScript exports succeeded; iOS mod generation/graph validation passed for dev and prod; Android dev prebuild and `:app:assembleDebug` with arm64 succeeded (552 tasks), including the Kotlin module and widget library. Full-repository `tsc --noEmit` still reports existing Deno/import-extension errors and a `usePullToRefresh` test typing error; the scoped app check excludes those unrelated contexts. No real Telegram message, Supabase migration, SQL regression run, cloud build, deployment or physical widget rendering occurred.
+
+Physical QA still required on **both platforms**:
+
+1. Build/install a native preview/prod app; add all three sizes (resize on Android) and inspect fonts, truncation, titles, today highlight, cream/olive palette and rounded treatment.
+2. Verify empty signed-in state, holidays alone, holiday + user event on one date, observed holiday labels and read-only holiday details, dismissible via backdrop/Android Back.
+3. Tap the widget background, each row and day cell. Check cold/warm Calendar navigation, selected date/month, signed-out login routing and each dev/prod scheme.
+4. Create/edit/delete events and each recurring this/future/all scope; change/move/cancel exceptions. Confirm widget updates while pager behavior, agenda, colours and Finance stay correct.
+5. Receive a partner change while app is running, reconnect after airplane mode and foreground the app after a missed remote change. Check single realtime subscription cleanup on sign-out.
+6. Seed upcoming data, terminate the app normally, cross Singapore midnight and month/year boundaries (including a holiday), and verify date, Today and grid advance with known data. Test with the device in another timezone; test Android Doze/OEM battery restrictions and recovery after force-stop. Use preview/prod, not a Metro-dependent dev client.
+7. Sign out while a fetch/redraw is pending, verify private titles disappear after the OS processes the reload, then sign into another account/space and test offline cold start. Check a different account never receives the prior account's snapshot.
+8. On iOS verify App Group and extension provisioning for each variant, successful Xcode compilation/archive, and timeline continuation after the saved 35-day horizon. On Android verify update scheduling after reboot/process death and resizing across small/medium/large thresholds.
+
+Telegram digest, Finance behavior, recurrence rules/ends/exceptions, shared CRUD, Calendar RLS and cron schedules remain unchanged. No server code or schema change is part of this feature.
+
+### Changed file inventory
+
+The feature changes 46 source/config/test/documentation files. Native prebuild outputs used for validation are excluded; the checked-in Android/iOS project snapshots have no feature diff.
+
+| Area | Files (repository-relative) |
+| --- | --- |
+| Build/test configuration | `.gitignore`, `.easignore`, `app.config.js`, `package.json`, `package-lock.json`, `index.ts`, `jest.config.js`, `tsconfig.calendar.json` |
+| Routes | `app/_layout.tsx`, `app/calendar-widget.tsx`, `app/(tabs)/(calendar)/calendar.tsx` |
+| UI | `components/calendar/MonthCalendar.tsx`, `components/calendar/CalendarHolidayDetails.tsx`, `components/auth/sign-out-button.tsx` |
+| Data/helpers | `data/singaporePublicHolidays.ts`, `utils/calendar-display.ts`, `utils/secure-store.ts` |
+| Lifecycle | `providers/auth-provider.tsx`, `providers/calendar-widget-provider.tsx` |
+| Widget | `widgets/calendar/snapshot.ts`, `widgets/calendar/sync.ts`, `widgets/calendar/CalendarWidget.android.tsx`, `widgets/calendar/android-task.tsx`, `widgets/calendar/refresh.android.tsx`, `widgets/calendar/refresh.ts`, `widgets/calendar/ios/CalendarWidget.swift` |
+| Local native module | `modules/calendar-widget/.gitignore`, `modules/calendar-widget/package.json`, `modules/calendar-widget/index.ts`, `modules/calendar-widget/expo-module.config.json`, `modules/calendar-widget/android/build.gradle`, `modules/calendar-widget/android/src/main/AndroidManifest.xml`, `modules/calendar-widget/android/src/main/java/expo/modules/calendarwidget/CalendarWidgetModule.kt`, `modules/calendar-widget/ios/CalendarWidgetModule.swift`, `modules/calendar-widget/ios/BubuDuduCalendarWidget.podspec` |
+| Native generation/validation | `plugins/with-calendar-widget.js`, `scripts/validate-ios-calendar-widget.cjs` |
+| Tests | `tests/helpers/calendar.ts`, `tests/hooks/useCalendarWidgetProvider.test.tsx`, `tests/integration/calendar.widget-android.test.tsx`, `tests/utils/calendar-holidays.test.ts`, `tests/utils/calendar-widget.test.ts`, `tests/utils/calendar-widget-sync.test.ts`, `tests/integration/calendar.screen.test.tsx`, `tests/mocks/secureStore.ts` |
+| Documentation | `docs/calendar.md` |
+
+## Monthly overview refinement — 12 December 2026
+
+### App layout and interaction
+
+`MonthCalendar` retains the existing measured-width three-slot pager, 220ms animation, gesture thresholds, transition tickets, prepared destination selection, stable page identities and coordinated React/Reanimated slot/offset reset. Only `MonthPage` presentation changes. All pages use six fixed **104px week rows**, with three **18px title lanes** at 20px intervals and a separate overflow line. Sparse/busy months have identical dimensions. The screen gives the calendar 10px outer horizontal margins and 3px internal padding; header/agenda retain their previous 25px alignment. The header/Today shortcut stays above the scroll surface. Agenda remains below the calendar with extra bottom clearance for the existing FAB/tab bar.
+
+`utils/calendar-month-layout.ts` is a pure layout utility shared with widget snapshot generation. It converts display items to effective inclusive occupied dates using the existing `occurrenceStart`/`occurrenceEnd` helpers. All-day ends remain inclusive; timed ends are exclusive, so an event ending at Singapore midnight does not occupy the next day. Recurrence expansion and exceptions are applied before layout and are unchanged.
+
+For each seven-date week, the utility deduplicates logical occurrence keys, filters overlapping spans, prioritizes multi-day events, then uses the existing all-day/time/title ordering and a key tie-breaker. Each segment takes one lane that is free across its entire clipped weekly span. Preferred lanes from the prior week keep continuing bars on the same lane when available. It never breaks one weekly bar into independent day chips to fill holes. Bars crossing weeks/months/years are clipped and continued in the next row; the title appears once per visible weekly segment. Single-day events and static MOM holidays use the same solid-colour label treatment. Text uses Raleway, one line with tail ellipsis, semantic event backgrounds and contrast-selected existing black/white foreground tokens.
+
+Each date's overflow is its total unique active occurrences minus the visible segments covering that date. A multi-day occurrence counts once per occupied day. Empty lane slots are not counted. Hidden bars stay hidden for their complete weekly segment rather than showing misleading partial fragments. The three-lane app displays `+N more`; overflow selects its date and the agenda still lists **all** active user events/holidays. A label's invisible per-column hit areas select the touched day (including the middle of a multi-day bar), using the existing pager phase guard. They never open a details modal. Agenda-card taps still open the unchanged event/holiday details. Selected-day yellow backgrounds and today's green outline sit behind labels.
+
+Layouts are memoized from existing cached occurrence arrays and window bounds. There is no new fetching pipeline, layout work per pan frame, store mutation or recurrence calculation in the renderer. Shared range/space cache, neighbor prefetch, request deduplication, invalidation, stale-content display and auth isolation are unchanged. The checked-in MOM dataset is unchanged.
+
+### Widget labels and snapshot compatibility
+
+The [interactive calendar widgets](#interactive-calendar-widgets) now build weekly segments from compact occurrence spans. The earlier per-day v1 payload and its saved timelines remain readable.
+
+### Narrow date presentation scope
+
+The cancelled app-wide date standardization is **not implemented**. `supabase/functions/_shared/display-date.ts` reorders ISO date-only components into zero-padded **DD/MM/YYYY**, without constructing a timezone-sensitive Date. It is used only by:
+
+1. Calendar agenda cards' **existing multi-day ranges**, e.g. `07/12/2026 – 11/12/2026`. No extra date fields were added; all-day/timed time text and styling are retained.
+2. Calendar Telegram digest: bold top date, bold Coming up dates and existing `through` end dates; both HTML and plain oversized-document text use the new display format. Heading/italic/time structure, title escaping, no-events behavior and machine-readable filenames remain unchanged.
+3. Expenses Telegram reports: weekly period, comparison and summary date ranges, e.g. `28/12/2026–03/01/2027`. Existing range separators/spacing are retained. Month-only monthly headings/comparisons/summaries remain unchanged.
+
+Calendar/Expenses screen headers still use `Saturday, 12th December 2026`-style weekday/ordinal dates. Selected-day agenda headings, View Event/holiday details, editor/recurrence-end dates, picker columns, widget dates/month headings, Gallery/Home and other application date displays retain their existing formatting. The existing `formatCalendarDate` formatter is unchanged. Database dates, API payloads, recurrence/exception identities, cache keys, deep-link parameters, widget serialization, report bounds, cron arithmetic, delivery identities and filenames remain ISO. Display strings are never parsed back into business logic. Finance calculations, report period boundaries and all delivery/scheduling/routing logic remain unchanged.
+
+### Deployment and rebuilding
+
+The subsequent interactive widget update requires new Android and iOS binaries. Use native builds for the complete release and killed-app widget QA; Expo Go is unsupported.
+
+```powershell
+# Android dev (Windows, JDK 17 and SDK/NDK installed)
+npm ci
+$env:ANDROID_HOME = 'C:\Users\David\AppData\Local\Android\Sdk' # if needed
+npm run prebuild:android:dev
+Push-Location android
+.\gradlew.bat :app:assembleDebug -PreactNativeArchitectures=arm64-v8a --console=plain
+Pop-Location
+npm run android:dev
+# Prod alternative: npm run prebuild:android:prod; npm run android:prod
+```
+
+```sh
+# iOS (macOS, Xcode, CocoaPods and matching Apple team/App Groups required)
+npm ci
+npm run prebuild:ios:prod
+npx pod-install
+npm run ios:prod -- --device --configuration Release
+# Dev alternative:
+npm run prebuild:ios:dev
+npx pod-install
+npm run ios:dev -- --device
+```
+
+Existing dev/prod identifiers and `.easignore`/prebuild workflows are preserved; no generated native project churn is included. On macOS open the generated workspace and verify host + `BubuDuduCalendarWidget` signing/App Group capabilities before archiving the host scheme. Swift compilation and physical iPhone/widget rendering remain outstanding.
+
+After successful targeted validation, verified CLI-linked/app project **BubuDudu / hcrezrypvkmtzxldvsvm**, then deployed only:
+
+```sh
+npx supabase functions deploy calendar-digest --project-ref hcrezrypvkmtzxldvsvm --use-api
+npx supabase functions deploy expense-report --project-ref hcrezrypvkmtzxldvsvm --use-api
+```
+
+Both are ACTIVE: `calendar-digest` **v11 → v12**, `expense-report` **v10 → v11**, with the same `verify_jwt: false` configuration. All unrelated function versions/status/update timestamps were unchanged. No report endpoint was invoked and no real Telegram message was sent. No migration, db push, schema/RLS change, secret edit, cron change or delivery-record modification occurred. New formatting appears in the next scheduled qualifying reports; previously completed deliveries are not reset or resent.
+
+### Validation and remaining QA
+
+On 12 December 2026: **256 targeted Jest tests in 23 suites** and **39 Deno tests** passed. Coverage includes span boundaries, exclusive midnight, recurring overrides/cancellations, deterministic lanes, overflow, holiday/read-only interaction, segment hit areas, full agendas, pager handoff/cache/realtime, widget compatibility/rollover/privacy, scoped date formatting, Expenses UI and report/delivery/sender regressions. Scoped TypeScript/ESLint and Deno lint/entrypoint checks passed. Android dev prebuild and arm64 `:app:assembleDebug` passed (**552 tasks**); production Android/iOS Hermes exports passed; actual iOS config generation/graph checks passed for both variants. These do not establish physical rendering or Swift compilation. The full repository suite was not run for this refinement.
+
+```sh
+npm test -- --runInBand calendar CalendarStore useCalendarMonthPages useCalendarRealtime useCalendarWidgetProvider expenses-ui expense-dates-ui ExpenseStore auth-provider
+npx tsc --noEmit -p tsconfig.calendar.json
+npx eslint components/calendar/MonthCalendar.tsx 'app/(tabs)/(calendar)/calendar.tsx' utils/calendar-month-layout.ts widgets/calendar plugins/with-calendar-widget.js tests/utils/calendar-month-layout.test.ts tests/utils/calendar-display-date.test.ts tests/integration/calendar.month-overview.test.tsx
+npx --yes deno test supabase/functions/_shared/display-date.test.ts supabase/functions/_shared/calendar.test.ts supabase/functions/calendar-digest/digest.test.ts supabase/functions/expense-report/report.test.ts
+npx --yes deno lint supabase/functions/_shared/display-date.ts supabase/functions/_shared/display-date.test.ts supabase/functions/calendar-digest/digest.ts supabase/functions/calendar-digest/digest.test.ts supabase/functions/expense-report/report.ts supabase/functions/expense-report/report.test.ts
+npx --yes deno check --config supabase/functions/calendar-digest/deno.json supabase/functions/calendar-digest/index.ts
+npx --yes deno check --config supabase/functions/expense-report/deno.json supabase/functions/expense-report/index.ts
+npm run validate:widgets:ios
+npx expo export --platform android --platform ios --output-dir .expo/month-widget-bundles
+git diff --check
+```
+
+Remaining manual QA:
+
+- **Android app:** check small/narrow screens and font scaling, full-width title readability, multi-day alignment, three-lane/overflow counts and fixed heights; tap each part of a multi-day bar and overflow; confirm full agenda/detail behavior and unobstructed bottom scrolling. Exercise slow held/paused drags, proportional neighbor previews, flicks/arrows/cancellation, vertical scroll starting over labels and repeated cached revisits without jitter/reloads. Verify agenda ranges change while headers, details and pickers retain their old dates.
+- **Android widgets:** inspect narrow/medium/large resizing, compact per-day fallback versus continuous bars, label ellipsis/contrast, overflow, small agenda fit, date formatting, deep links, logout, midnight/month rollover and process-death/Doze recovery. Use preview/prod for offline headless tasks.
+- **iOS:** compile Swift and verify target/App Group signing, actual small/medium/large widget content and geometry, label truncation and multi-day placement, old snapshot fallback, timeline rollover and logout clearing. No macOS/iPhone test was performed here.
+- **Telegram:** observe the next natural scheduled qualifying Calendar and Finances reports for DD/MM/YYYY, preserved HTML italics/bold (Calendar), plain-text Finance structure/calculations, correct existing topics and no duplicates. Do not trigger reports or edit delivery ledgers to force this check.
+
+Remote partner changes while the app is terminated still require a later app synchronization; widgets only advance known cached data locally. OS scheduling/reload restrictions remain unchanged.
+
+### Files for this refinement
+
+Inspected the Calendar screen/grid/header/store, month cache hooks, occurrence/recurrence/date/display helpers, MOM data, palette/contrast utilities, both widget renderers/tasks/snapshot/timeline paths, Calendar digest and Finance formatter/sender/tests, native config/build scripts and existing Calendar/styling/Expenses documentation.
+
+The 23 changed files are:
+
+| Area | Files |
+| --- | --- |
+| App overview | `app/(tabs)/(calendar)/calendar.tsx`, `components/calendar/MonthCalendar.tsx`, `utils/calendar-month-layout.ts` |
+| Widget presentation | `widgets/calendar/snapshot.ts`, `widgets/calendar/presentation.ts`, `widgets/calendar/CalendarWidget.android.tsx`, `widgets/calendar/ios/CalendarWidget.swift`, `plugins/with-calendar-widget.js` |
+| Date presentation/backend | `supabase/functions/_shared/display-date.ts`, `supabase/functions/calendar-digest/digest.ts`, `supabase/functions/expense-report/report.ts` |
+| Tests | `tests/utils/calendar-month-layout.test.ts`, `tests/utils/calendar-display-date.test.ts`, `tests/utils/calendar-widget.test.ts`, `tests/integration/calendar.month-overview.test.tsx`, `tests/integration/calendar.screen.test.tsx`, `tests/integration/calendar.swipe.test.tsx`, `tests/integration/calendar.widget-android.test.tsx`, `supabase/functions/_shared/display-date.test.ts`, `supabase/functions/calendar-digest/digest.test.ts`, `supabase/functions/expense-report/report.test.ts` |
+| Docs | `docs/calendar.md`, `docs/expense-tracker.md` |
+
+## Interactive Calendar widgets
+
+### Size and layout
+
+Android keeps the `BubuDuduCalendar` receiver. The previous provider requested 4×2 cells with a 140×110dp fallback. It already allowed both resize axes without a maximum. Its large renderer reserved 80–176dp for Today and Coming up, used 8–9dp dates and 9dp titles, and stopped at two lanes. Both the launcher request and the internal budget contributed to the short grid.
+
+`app.config.js` now requests 4×4 cells and 250×250dp fallback dimensions. The launcher chooses the actual size. Both axes remain resizable with no explicit maximum. The installed 0.22.1 plugin lacks minimum resize options, so the local final Expo mod adds `minResizeWidth="140dp"` and `minResizeHeight="110dp"` to its generated XML. See [Android sizing guidance](https://developer.android.com/develop/ui/views/appwidgets/layouts).
+
+Small Android widgets (width below 240dp or height below 150dp) and iOS systemSmall retain the Today agenda. Larger widgets dedicate the space below the navigation header and Sun–Sat headings to the natural Sunday-first weeks intersecting the month. Thin olive separators, yellow today, Raleway, contrast-aware solid colours and single-line truncation remain. Android dates use 10–14dp and titles 10–12dp. WidgetKit sizes its own families. Both renderers choose lanes from measured row height.
+
+| Layout | Android row | iOS row |
+| --- | --- | --- |
+| Inline date and daily chip | under 31dp | under 29pt |
+| One continuous lane | 31–43dp | 29 to under 45pt |
+| Two lanes | 44–61dp | 45 to under 62pt |
+| Three lanes | 62dp or more | 62pt or more |
+
+At 360×360dp, a five- or six-week grid has two lanes. At 360×400dp, five weeks fit three lanes and six weeks fit two. Very short rows repeat multi-day titles as daily chips. Narrow cells can truncate heavily. The visible `+N` counts all hidden occurrences, including holidays, after applying the actual lane limit.
+
+The app and Android use `layoutCalendarWeeks`. Swift mirrors its three-lane placement, continuation and overflow rules. Each continuous multi-day title centres over its entire visible weekly segment, including a one-day continuation. Single-day labels keep their leading alignment. Full-height day links under the widget bars open the exact ISO date tapped. The in-app change only sets horizontal text alignment. The six fixed rows, day hit areas, pager, cache and agenda remain unchanged.
+
+### Browsing and rollover
+
+- **Android** routes `PREVIOUS_MONTH`, `NEXT_MONTH` and `CURRENT_MONTH` through the existing headless `WIDGET_CLICK` handler. The monthly root has no launch action. Controls and day links have separate targets. The prebuild mod also corrects 0.22.1's millisecond-based PendingIntent collisions in the installed Java source using widget ID and view path. This runs again after dependency installation during prebuild. Recheck it when upgrading the library. Variant switches refresh the package-specific click action and URL scheme.
+- Headless tasks and foreground redraws share a queue. Each reads the latest private payload and its own atomic `calendar-month-<widgetId>` file. Resize, restart and refresh preserve the pin. Deletion removes just that instance. Each arrow updates the local month and grid without touching app selection, opening the app or querying the network.
+- **iOS 17+** uses [WidgetKit intent buttons](https://developer.apple.com/documentation/widgetkit/adding-interactivity-to-widgets-and-live-activities) with offsets −1, +1 and 0. The extension updates backup-excluded `calendar-month.json` in its variant App Group before reloading timelines. Medium and large share one pin because the existing static configuration exposes no per-instance identifier. iOS 15.1–16 retain a non-interactive month header and normal content links. The deployment target and signing configuration are unchanged.
+- **Tap the month heading** to remove the pin and follow the current Singapore month again. Arrow navigation pins the resulting month even when it coincides with the current one. At Singapore midnight, Android WorkManager or WidgetKit updates the actual day. Only the matching visible date is highlighted. Unpinned grids advance automatically. WidgetKit generates now and 34 midnights, computing each distinct monthly grid once per timeline. Android retains the periodic update and next-midnight worker. OS scheduling can delay redraws. Remote edits while the app is terminated still need a later app sync.
+
+### Bounded data and privacy
+
+`CalendarWidgetProvider` runs asynchronously under auth. A completed sync covers **12 previous months, the current Singapore month and 12 following months**, plus visible edge days. For December 2026 the navigable months are December 2025 through December 2027. The checked-in MOM holiday list currently covers 2026 and 2027 only. Holidays are never inferred for other years.
+
+1. Share the current 42-day CalendarStore page, including its cache and pending request. Publish this month first if there is no usable prior payload. Existing data remains visible during revalidation.
+2. Read the other eight ranges in pairs through `fetchCalendar`. Each covers at most 94 inclusive days under the 93-day difference limit. A cold pass uses nine ranges, normally 18 paginated RPC calls before extra 500-row pages. Outer results stay outside the pager cache. Existing expansion handles finite series, moved/cancelled exceptions and splits. Deduplicate by logical occurrence key, including spans crossing batches.
+3. Publish complete coverage only after every batch succeeds. A failed pass keeps the previous snapshot or initial current page. Disable arrows at coverage edges. A missing month shows an open-to-sync prompt. A synchronized empty month shows its dates. A pin outside the rolling window can be reset with the heading.
+4. Coalesce work by owner, cache version and Singapore month. Ordinary pager loads, arrow taps and resizing trigger no historical reads. Calendar invalidation, including CRUD, recurring edits, realtime, reconnect and foreground recovery, revalidates the bounded set because a series can affect distant months. A new month moves the window. Session generation, active-space checks and cache version checks reject stale results.
+5. Persist a single v1 payload with explicit coverage, minimal dated occurrence spans, colour and display times, holidays and variant URL. No copies of the dataset are stored per timeline entry. A synthetic three-day daily series across the full window fits below 150,000 JSON characters in the test fixture. Actual size depends on event volume and title lengths. Old v1 timelines and daily IDs are accepted using the original current and following month range. No account identifiers, tokens, descriptions, service credentials or rules enter the widget payload.
+6. Logout and owner/space replacement clear private items, coverage and pins, and request redraws. Android uses no-backup storage. App Group files are excluded from backup. OS-owned cached images may persist briefly. Signed-out taps still route through login.
+
+### Rebuild and device QA
+
+Install a new native binary on both platforms. A clean prebuild is unnecessary. Use the existing npm scripts, whose pre-run hooks also apply the platform configuration.
+
+```powershell
+npm ci
+npm run prebuild:android:dev
+npm run android:dev
+# Production alternative
+npm run prebuild:android:prod
+npm run android:prod
+```
+
+An installed widget should pick up the updated provider on app update, but its existing launcher placement usually stays the same. Resize it manually. Remove and re-add to request the new default or if the launcher retains old metadata. Use a bundled preview/production build for closed-app testing. Development clients can require Metro. A force-stop can suppress background work until the app is reopened.
+
+On macOS with Xcode, CocoaPods and matched host/extension signing and App Group capabilities, choose one variant.
+
+```sh
+npm ci
+npm run prebuild:ios:prod
+npx pod-install
+npm run ios:prod -- --device --configuration Release
+# Development alternative
+npm run prebuild:ios:dev
+npx pod-install
+npm run ios:dev -- --device
+```
+
+- **Android** — Add two instances. Check initial placement, both resize axes, small agenda, five/six-week fill, separators, title contrast, ellipsis, multiple lanes and overflow. Browse different months, holidays and year boundaries. Repeat rapid taps with the app closed. Verify no launch, heading reset, resize, restart, refresh and midnight while pinned. Tap different parts of a bar, check the opened dates, delete one instance, switch spaces and sign out.
+- **In-app** — Check Reservist and Desaru across full and clipped weekly bars. Verify single-day alignment, day-specific selection, smooth held swipes and release, no recenter jitter and no cached-month reload.
+- **iOS** — Compile Swift and App Intents, sign and embed the extension. Test all three families, older-iOS fallback, shared navigation, heading reset, centred bars, correct day links, Singapore rollover, timeline renewal and logout. Check both variants, old payloads and offline behaviour.
+
+### Interactive widget validation and files
+
+```sh
+npm test -- --runInBand calendar CalendarStore useCalendarMonthPages useCalendarRealtime useCalendarWidgetProvider auth-provider
+npx tsc --noEmit -p tsconfig.calendar.json
+npx eslint app.config.js plugins/with-calendar-widget.js scripts/validate-android-calendar-widget.cjs scripts/validate-ios-calendar-widget.cjs components/calendar/MonthCalendar.tsx providers/calendar-widget-provider.tsx modules/calendar-widget/index.ts widgets/calendar/*.ts widgets/calendar/*.tsx tests/utils/calendar-widget*.ts tests/integration/calendar.month-overview.test.tsx tests/integration/calendar.widget-android.test.tsx tests/hooks/useCalendarWidgetProvider.test.tsx
+npm run prebuild:android:dev
+node scripts/validate-android-calendar-widget.cjs
+cd android
+./gradlew.bat :app:assembleDebug -PreactNativeArchitectures=arm64-v8a --console=plain
+cd ..
+npm run validate:widgets:ios
+npx expo export --platform android --platform ios --output-dir .expo/browse-widget-bundles
+git diff --check
+```
+
+On 12 December 2026, 232 targeted tests across 20 suites passed, along with the scoped checks, both variants' Android XML and iOS configuration generation, Android arm64 debug assembly and both Hermes exports. iOS checks inspect generated source and project settings only. Swift compilation, actual provisioning and physical rendering remain unverified.
+
+Inspected the files below plus `docs/ui-styling.md`, `app/_layout.tsx`, `app/calendar-widget.tsx`, the Calendar screen, `index.ts`, `package.json`, `providers/auth-provider.tsx`, `utils/secure-store.ts`, `stores/CalendarStore.ts`, `hooks/useCalendarMonthPages.ts`, `hooks/useCalendarRealtime.ts`, `api/endpoints/calendar.ts`, Calendar range SQL, the shared occurrence engine, `utils/calendar-month-layout.ts`, holiday data, palette, pager and store tests, the generated provider XML and the installed Android plugin, task, resize, rendering and click implementations.
+
+| Area | Files changed in this update |
+| --- | --- |
+| App and lifecycle | `components/calendar/MonthCalendar.tsx`, `providers/calendar-widget-provider.tsx` |
+| Widget | Under `widgets/calendar/` — `navigation.ts`, `snapshot.ts`, `sync.ts`, `presentation.ts`, `android-task.tsx`, `refresh.android.tsx`, `CalendarWidget.android.tsx`, `ios/CalendarWidget.swift` |
+| Configuration and bridge | `app.config.js`, `plugins/with-calendar-widget.js`, `modules/calendar-widget/index.ts`, `modules/calendar-widget/android/src/main/java/expo/modules/calendarwidget/CalendarWidgetModule.kt`, `modules/calendar-widget/ios/CalendarWidgetModule.swift` |
+| Validation | `scripts/validate-android-calendar-widget.cjs`, `scripts/validate-ios-calendar-widget.cjs`, `tests/hooks/useCalendarWidgetProvider.test.tsx`, `tests/integration/calendar.month-overview.test.tsx`, `tests/integration/calendar.widget-android.test.tsx`, `tests/utils/calendar-widget.test.ts`, `tests/utils/calendar-widget-sync.test.ts` |
+| Guide | `docs/calendar.md` |

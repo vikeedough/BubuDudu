@@ -43,15 +43,11 @@ function occurrence(overrides: Partial<CalendarEvent> = {}): CalendarOccurrence 
         is_exception: false,
     };
 }
-for (const [day, ordinal] of [
-    [1, "1st"], [2, "2nd"], [3, "3rd"], [4, "4th"],
-    [11, "11th"], [12, "12th"], [13, "13th"],
-    [21, "21st"], [22, "22nd"], [23, "23rd"], [31, "31st"],
-] as const) {
-    Deno.test(`digest date uses ${ordinal} January 2027`, () => {
+for (const day of [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31]) {
+    Deno.test(`digest date uses zero-padded ${day}/01/2027`, () => {
         assertEquals(
             formatCalendarDigest([], `2027-01-${String(day).padStart(2, "0")}`),
-            `<b>${ordinal} January 2027</b>`,
+            `<b>${String(day).padStart(2, "0")}/01/2027</b>`,
         );
     });
 }
@@ -69,38 +65,51 @@ Deno.test("both sections format all-day and timed entries with bold dates and it
         }),
     ];
     assertEquals(formatCalendarDigest(events, "2026-10-03"), [
-        "<b>3rd October 2026</b>", "", "<b>Today</b>",
+        "<b>03/10/2026</b>", "", "<b>Today</b>",
         "• <i>All day</i> · All Day Test",
         "• <i>7:00 PM – 9:00 PM</i> · Evening Test", "", "<b>Coming up</b>",
-        "• <b>2026-10-04</b> · <i>All day</i> · Reminder Test",
-        "• <b>2026-10-04</b> · <i>7:00 PM – 9:00 PM</i> · Future Evening",
+        "• <b>04/10/2026</b> · <i>All day</i> · Reminder Test",
+        "• <b>04/10/2026</b> · <i>7:00 PM – 9:00 PM</i> · Future Evening",
     ].join("\n"));
     assertEquals(formatCalendarDigest(events, "2026-10-03", "plain"), [
-        "3rd October 2026", "", "Today", "• All day · All Day Test",
+        "03/10/2026", "", "Today", "• All day · All Day Test",
         "• 7:00 PM – 9:00 PM · Evening Test", "", "Coming up",
-        "• 2026-10-04 · All day · Reminder Test",
-        "• 2026-10-04 · 7:00 PM – 9:00 PM · Future Evening",
+        "• 04/10/2026 · All day · Reminder Test",
+        "• 04/10/2026 · 7:00 PM – 9:00 PM · Future Evening",
     ].join("\n"));
 });
 Deno.test("Today alone omits Coming up and escapes user titles without interpreting HTML", () => {
     const events = [occurrence({ title: "A & B <b>bold?</b> > &lt;\nnext\tline" })];
     assertEquals(formatCalendarDigest(events, "2026-10-03"),
-        "<b>3rd October 2026</b>\n\n<b>Today</b>\n• <i>All day</i> · A &amp; B &lt;b&gt;bold?&lt;/b&gt; &gt; &amp;lt; next line");
+        "<b>03/10/2026</b>\n\n<b>Today</b>\n• <i>All day</i> · A &amp; B &lt;b&gt;bold?&lt;/b&gt; &gt; &amp;lt; next line");
     assertEquals(formatCalendarDigest(events, "2026-10-03", "plain"),
-        "3rd October 2026\n\nToday\n• All day · A & B <b>bold?</b> > &lt; next line");
+        "03/10/2026\n\nToday\n• All day · A & B <b>bold?</b> > &lt; next line");
 });
 Deno.test("Coming up alone omits Today and escapes user titles", () => {
     assertEquals(formatCalendarDigest([occurrence({
         title: "<i>A & B</i>", start_date: "2026-10-04", end_date: "2026-10-04",
     })], "2026-10-03"),
-        "<b>3rd October 2026</b>\n\n<b>Coming up</b>\n• <b>2026-10-04</b> · <i>All day</i> · &lt;i&gt;A &amp; B&lt;/i&gt;");
+        "<b>03/10/2026</b>\n\n<b>Coming up</b>\n• <b>04/10/2026</b> · <i>All day</i> · &lt;i&gt;A &amp; B&lt;/i&gt;");
 });
 Deno.test("timed formatting handles midnight, noon, minutes and multi-day spans", () => {
     assertEquals(formatCalendarDigest([occurrence({
         is_all_day: false, start_date: null, end_date: null,
         starts_at: "2026-10-02T16:00:00Z", ends_at: "2026-10-04T04:05:00Z",
     })], "2026-10-03"),
-        "<b>3rd October 2026</b>\n\n<b>Today</b>\n• <i>12:00 AM – 12:05 PM</i> · Our event (through 2026-10-04)");
+        "<b>03/10/2026</b>\n\n<b>Today</b>\n• <i>12:00 AM – 12:05 PM</i> · Our event (through 04/10/2026)");
+});
+Deno.test("year-boundary and leap-day dates are presentation-only in HTML and plain digests", () => {
+    const multi = occurrence({ start_date: "2026-12-31", end_date: "2027-01-05" });
+    const html = formatCalendarDigest([multi], "2026-12-30");
+    assert(html.includes("<b>30/12/2026</b>"));
+    assert(html.includes("<b>31/12/2026</b>"));
+    assert(html.includes("(through 05/01/2027)"));
+    const plain = formatCalendarDigest([multi], "2026-12-30", "plain");
+    assertEquals(plain, "30/12/2026\n\nComing up\n• 31/12/2026 · All day · Our event (through 05/01/2027)");
+    assert(!/<\/?[bi]>/.test(plain));
+    assertEquals(formatCalendarDigest([], "2028-02-29"), "<b>29/02/2028</b>");
+    assertEquals(multi.start_date, "2026-12-31");
+    assertEquals(multi.original_date, "2026-10-03");
 });
 function ledger() {
     const state = {
@@ -255,7 +264,7 @@ Deno.test("delivery passes HTML and plain text while claiming the rendered messa
     assert(text.includes("<b>Today</b>\n") && text.includes("<b>Coming up</b>\n"));
     assertEquals(claimedText, text);
     assertEquals(plainText,
-        "3rd October 2026\n\nToday\n• All day · Our event\n\nComing up\n• 2026-10-05 · All day · Our event");
+        "03/10/2026\n\nToday\n• All day · Our event\n\nComing up\n• 05/10/2026 · All day · Our event");
 });
 Deno.test("oversized HTML digest sends one complete plain-text document; Finance still rejects overflow", async () => {
     const occurrences = Array.from(

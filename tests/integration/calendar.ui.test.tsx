@@ -8,6 +8,8 @@ import CenteredModal from "@/components/common/CenteredModal";
 import PickerWheel from "@/components/common/PickerWheel";
 import ExpenseDatePicker from "@/components/expenses/ExpenseDatePicker";
 
+import { scrollPickerWheel } from "../helpers/pickerWheel";
+
 import type { CalendarDraft } from "@/types/calendar";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -17,7 +19,7 @@ jest.mock("react-native-gesture-handler", () => ({
     ScrollView: require("react-native").ScrollView,
     GestureDetector: ({ children }: { children: React.ReactNode }) => children,
     Gesture: { Native: () => ({ simultaneousWithExternalGesture: jest.fn() }), Pan: () => {
-        const gesture: Record<string, jest.Mock> = {}; for (const name of ["enabled", "maxPointers", "activeOffsetX", "failOffsetY", "onStart", "onUpdate", "onEnd", "onFinalize"]) gesture[name] = jest.fn(() => gesture); return gesture;
+        const gesture: Record<string, jest.Mock> = {}; for (const name of ["enabled", "maxPointers", "activeOffsetX", "failOffsetY", "onBegin", "onStart", "onUpdate", "onEnd", "onFinalize"]) gesture[name] = jest.fn(() => gesture); return gesture;
     } },
 }));
 const initial: CalendarDraft = {
@@ -36,7 +38,7 @@ function select(view: ReturnType<typeof render>, label: string, option: string) 
 }
 function pickWheel(view: ReturnType<typeof render>, index: number, offsetIndex: number) {
     const wheel = view.UNSAFE_getAllByType(PickerWheel)[index];
-    fireEvent(wheel.findByType(ScrollView), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: offsetIndex * 30 } } });
+    scrollPickerWheel(wheel.findByType(ScrollView), offsetIndex);
 }
 function expectWhite(view: ReturnType<typeof render>) {
     expect(StyleSheet.flatten(view.UNSAFE_getByType(CenteredModal).props.containerStyle).backgroundColor).toBe("#fff");
@@ -239,13 +241,13 @@ describe("Calendar editor", () => {
         expect(view.getByLabelText("Hour").props.accessibilityValue).toEqual(expect.objectContaining({ min: 0, max: 23 }));
         expect(view.getByLabelText("Minute").props.accessibilityValue).toEqual(expect.objectContaining({ min: 0, max: 59 }));
         expect(view.queryByText(/AM|PM/)).toBeNull();
-        fireEvent(view.getByLabelText("Hour"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 23 * 30 } } });
-        fireEvent(view.getByLabelText("Minute"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 59 * 30 } } });
+        scrollPickerWheel(view.getByLabelText("Hour"), 23);
+        scrollPickerWheel(view.getByLabelText("Minute"), 59);
         fireEvent.press(view.getByText("Cancel"));
         expect(view.getByText(label === "Start time" ? "09:00" : "10:00")).toBeTruthy();
         fireEvent.press(view.getByLabelText(label));
-        fireEvent(view.getByLabelText("Hour"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 23 * 30 } } });
-        fireEvent(view.getByLabelText("Minute"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 59 * 30 } } });
+        scrollPickerWheel(view.getByLabelText("Hour"), 23);
+        scrollPickerWheel(view.getByLabelText("Minute"), 59);
         fireEvent.press(view.getByText("Confirm"));
         expect(view.getByText("23:59")).toBeTruthy();
         expect(onSave).not.toHaveBeenCalled();
@@ -253,7 +255,7 @@ describe("Calendar editor", () => {
     it("still rejects timed ends before the start and all-day inverted dates", () => {
         const { view, onSave } = setup(initial);
         fireEvent.press(view.getByLabelText("End time"));
-        fireEvent(view.getByLabelText("Hour"), "momentumScrollEnd", { nativeEvent: { contentOffset: { y: 8 * 30 } } });
+        scrollPickerWheel(view.getByLabelText("Hour"), 8);
         fireEvent.press(view.getByText("Confirm"));
         fireEvent.press(view.getByText("Save"));
         expect(view.getByText("Choose an end time after the start time.")).toBeTruthy();

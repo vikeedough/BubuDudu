@@ -2,4 +2,6 @@
   <string name="app_name">BubuDudu (Dev)</string>
   <string name="expo_splash_screen_resize_mode" translatable="false">contain</string>
   <string name="expo_splash_screen_status_bar_translucent" translatable="false">false</string>
+  <string name="widget_bubududucalendar_description" translatable="false">Our plans and Singapore public holidays.</string>
+  <string name="calendar_widget_url" translatable="false">bubududu-dev://calendar-widget</string>
 </resources>

@@ -20,6 +20,7 @@ Gallery storage update (2026-10-31): see [gallery-storage.md](gallery-storage.md
 - Sync conflict behavior is last-write-wins.
 - Gallery is view-only offline. Gallery uploads/deletes are intentionally blocked while offline.
 - Offline cache is cleared on sign out.
+- `AuthProvider` handles both initial session restoration and auth changes through the same session handler: account changes clear Gallery and Calendar session caches, while logout/account replacement also clears private widget snapshots. Same-account token refreshes retain these caches and snapshots.
 - User-facing network/sync feedback uses the existing toast API, not a persistent status indicator.
 
 ## Important Files

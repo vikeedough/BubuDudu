@@ -3,13 +3,14 @@ import { PropsWithChildren, useCallback, useEffect, useRef, useState } from "rea
 import { supabase } from "@/api/clients/supabaseClient";
 import { Profile } from "@/api/endpoints/types";
 import { AuthContext } from "@/hooks/useAuthContext";
+import { useCalendarStore } from "@/stores/CalendarStore";
 import { useGalleryStore } from "@/stores/GalleryStore";
 import { getCachedProfile, upsertCachedProfile } from "@/utils/offline/local-db";
 import { getIsOnline } from "@/utils/offline/network";
 import { getSpaceId } from "@/utils/secure-store";
+import { clearWidgetPrivateData, reportWidgetError } from "@/widgets/calendar/sync";
 
 import type { Session } from "@supabase/supabase-js";
-
 
 export default function AuthProvider({ children }: PropsWithChildren) {
     const galleryAccountRef = useRef<string | null>(null);
@@ -19,6 +20,18 @@ export default function AuthProvider({ children }: PropsWithChildren) {
 
     // Fetch session and subscribe to auth changes
     useEffect(() => {
+        let currentUserId: string | null = null;
+        const acceptSession = (next: Session | null) => {
+            const nextUserId = next?.user.id ?? null;
+            if (galleryAccountRef.current !== nextUserId) useGalleryStore.getState().clear();
+            galleryAccountRef.current = nextUserId;
+            if (nextUserId !== currentUserId || !next) {
+                useCalendarStore.getState().clear();
+                if (currentUserId || !next) void clearWidgetPrivateData().catch(reportWidgetError);
+            }
+            currentUserId = nextUserId;
+            setSession(next);
+        };
         const fetchSession = async () => {
             setIsLoading(true);
 
@@ -31,9 +44,7 @@ export default function AuthProvider({ children }: PropsWithChildren) {
                 console.error("Error fetching session:", error.message);
             }
 
-            if (galleryAccountRef.current !== (session?.user.id ?? null)) useGalleryStore.getState().clear();
-            galleryAccountRef.current = session?.user.id ?? null;
-            setSession(session);
+            acceptSession(session);
             setIsLoading(false);
         };
 
@@ -42,9 +53,7 @@ export default function AuthProvider({ children }: PropsWithChildren) {
         const {
             data: { subscription },
         } = supabase.auth.onAuthStateChange((_event, session) => {
-            if (galleryAccountRef.current !== (session?.user.id ?? null)) useGalleryStore.getState().clear();
-            galleryAccountRef.current = session?.user.id ?? null;
-            setSession(session);
+            acceptSession(session);
         });
 
         return () => {
