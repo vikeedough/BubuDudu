@@ -62,7 +62,7 @@ type ExpenseModalProps = {
     isSaving: boolean;
     onClose: () => void;
     onSave: (input: ExpenseModalSaveInput) => Promise<void>;
-    onDelete?: () => Promise<void>;
+    onDelete?: () => void;
 };
 
 function getInitialDate(expense?: Expense | null, fallbackDate?: Date) {
@@ -329,20 +329,6 @@ export default function ExpenseModal({
             description: expense?.description ?? null,
             paidAt: getDateOnly(paidAt).toISOString(),
         });
-    };
-
-    const handleDelete = async () => {
-        if (!onDelete) return;
-        Alert.alert("Delete expense?", "This expense will be removed.", [
-            { text: "Cancel", style: "cancel" },
-            {
-                text: "Delete",
-                style: "destructive",
-                onPress: () => {
-                    void onDelete();
-                },
-            },
-        ]);
     };
 
     return (
@@ -629,7 +615,7 @@ export default function ExpenseModal({
                                 {mode === "edit" && onDelete ? (
                                     <TouchableOpacity
                                         style={styles.deleteButton}
-                                        onPress={handleDelete}
+                                        onPress={onDelete}
                                         disabled={isSaving}
                                     >
                                         <CustomText

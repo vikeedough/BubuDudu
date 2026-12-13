@@ -32,13 +32,21 @@ The expense tracker is an offline-first tab for logging shared-space expenses. I
 - The category editor uses keyboard avoidance on iOS and Android with one scrolling surface for fields and the icon grid, so no nested scroll gesture competes with the form. Footer actions stay outside the scroll content.
 - The curated MaterialCommunityIcons catalogue contains 112 unique entries covering common spending, family, health, work, travel, hobbies, and finance categories. Each entry has a stable icon key, friendly label, and search keywords. Search is case-insensitive, requires every entered term, prefers complete words, and allows prefixes while typing (for example, `cof`). Tags make searches such as food, plane, game, health, and money useful; `car` avoids unrelated card/care results. The selected tile has a check and colour-aware background/foreground, with a live colour preview independent of icon selection. All existing icon keys and fallbacks remain supported.
 - Category icons use stable MaterialCommunityIcons keys from Expo's existing `@expo/vector-icons` package; no extra dependency is required. Expense rows use the active category icon in a category-coloured container with a contrast-aware foreground. Deleted categories use their stored label/colour and a name-based default icon. The Breakdown pie chart continues using category colours.
-- The log can switch between day, week, and month views and move to previous/next periods, using consistent spacing across the log/breakdown, period, and date controls. The current day is labeled as Today.
+- The log can switch between day, week, and month views and move to previous/next periods. The daily navigator in Log and Breakdown shows Today for the current local day. Other days include the full weekday and a two-digit day, as in Sunday, 13 Dec 2026. The single-line label can shrink between the arrows on narrow screens. The Breakdown category summary uses the same label.
 - The log Day/Week/Month selector uses the same yellow selected state as the Breakdown period selector.
 - Expense breakdown can switch between daily, weekly, monthly, and yearly periods and move to previous/next periods. Weeks start on Monday.
 - Pressing a Breakdown category opens a modal with all expenses in that category for the selected period and Me/Both scope, sorted newest first.
 - Budgets are monthly and SGD-only. Shared budgets live under Both, while personal budgets live under Me and are scoped to the current user.
 - Budget rows show only categories with budgets, plus spent amount, budget amount, remaining/over amount, percentage used, and a visual progress bar.
 - When a month has no budgets for the selected scope, the app automatically copies the previous month's budgets for that same scope.
+
+## Expense Card Actions
+
+Tap a card in Log or a Breakdown category to edit it. Swipe left to reveal a red Delete button with a white trash icon. Swipe right to close it. Even a full swipe or fast fling only changes the reveal. Tapping Delete uses the same confirmation as Delete in the edit form. Cancel leaves the expense unchanged. Confirming calls the existing store deletion path, including offline handling and the Delete failed alert.
+
+The screen tracks one open expense ID across both lists. Opening another card closes the previous action. Refreshing, replacing or reordering expenses, changing the displayed period or scope, and unmounting the open row clear the selection. Gesture Handler waits for horizontal movement and yields to vertical scrolling. Reanimated translates the card and action together. The category modal provides its own gesture root for Android.
+
+For native QA on Android and iOS, check short and fast swipes, vertical scrolling, pull-to-refresh, edge navigation, tap-to-edit, and both deletion paths in Log and Breakdown. Verify that a long weekday such as Wednesday fits on a narrow screen and that navigating back to the current day restores Today.
 
 ## Expense Date Initialization and Wheels
 
@@ -71,6 +79,8 @@ Run the date regressions with `TZ=Asia/Singapore` and `TZ=America/Los_Angeles` s
   Shared add/edit dialog with name, colour, searchable icons, and confirmed deletion.
 - `components/expenses/ExpenseRow.tsx`
   Expense log row inspired by the provided sample layout. Shows the partner's profile name for partner-paid expenses when available.
+- `components/expenses/SwipeableExpenseRow.tsx`
+  Shared gesture and animated Delete action for Log and Breakdown cards.
 - `components/expenses/ExpenseBreakdownView.tsx`
   Period controls, metrics, pie chart, and category legend.
 - `components/expenses/ExpenseBudgetView.tsx`
@@ -120,7 +130,7 @@ No SQL backfill is required. The client resolves missing, null, unsupported, or 
 Focused validation:
 
 ```sh
-npm test -- --runInBand tests/stores/ExpenseStore.test.ts tests/integration/calendar.expenses-ui.test.tsx tests/integration/expenses-ui.test.tsx tests/integration/expense-categories-ui.test.tsx tests/utils/expense-calculator.test.ts tests/utils/expense-category-icons.test.ts
+npm test -- --runInBand tests/stores/ExpenseStore.test.ts tests/integration/calendar.expenses-ui.test.tsx tests/integration/expenses-ui.test.tsx tests/integration/expense-dates-ui.test.tsx tests/integration/expense-categories-ui.test.tsx tests/utils/expense-calculator.test.ts tests/utils/expense-category-icons.test.ts
 ```
 
 ## Currency Conversion

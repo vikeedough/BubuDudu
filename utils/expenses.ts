@@ -274,7 +274,7 @@ export function getExpensePeriodLabel(
     if (period === "daily") {
         return anchor.isSame(dayjs(), "day")
             ? "Today"
-            : anchor.format("D MMM YYYY");
+            : anchor.format("dddd, DD MMM YYYY");
     }
     if (period === "weekly") {
         const range = getPeriodRange(period, anchorDate);
