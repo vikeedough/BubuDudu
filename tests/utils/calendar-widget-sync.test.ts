@@ -10,7 +10,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true
     getItem: jest.fn(), setItem: jest.fn().mockResolvedValue(undefined), removeItem: jest.fn().mockResolvedValue(undefined),
 } }));
 jest.mock("expo-linking", () => ({ createURL: () => "bubududu://calendar-widget" }));
-jest.mock("@/modules/calendar-widget", () => ({ __esModule: true, default: { setPayload: jest.fn(), getPayload: jest.fn(), scheduleMidnight: jest.fn() } }));
+jest.mock("@/modules/calendar-widget", () => ({ __esModule: true, default: { setPayload: jest.fn(), clearNavigation: jest.fn(), getPayload: jest.fn(), scheduleMidnight: jest.fn() } }));
 jest.mock("@/widgets/calendar/refresh", () => ({ refreshPlatformWidgets: jest.fn().mockResolvedValue(undefined) }));
 
 beforeEach(async () => {
@@ -27,7 +27,11 @@ it("publishes minimal events, clears immediately at logout and rejects an older 
     const ticket = await setWidgetOwner("user:space");
     await publishCalendarWidget(occurrences(), ticket);
     expect(lastData().items[0].title).toBe("Together");
+    expect(lastData().coverage).toEqual({ first: "2025-08", last: "2027-08" });
+    (WidgetNative!.clearNavigation as jest.Mock).mockClear();
     const clearing = clearWidgetPrivateData();
+    expect(WidgetNative!.clearNavigation).toHaveBeenCalledTimes(1);
+    expect(lastData().coverage).toBeNull();
     expect(lastData().signedIn).toBe(false);
     expect(lastData().items).toEqual([]);
     await publishCalendarWidget(occurrences(), ticket);
@@ -57,5 +61,20 @@ it("does not allow delayed owner metadata reads to restore data after logout", a
     await clearing;
     await publishCalendarWidget(occurrences(), ticket);
     expect(lastData().signedIn).toBe(false);
+    expect(lastData().items).toEqual([]);
+});
+
+it("retains a synchronized payload and its navigation while a refresh is incomplete", async () => {
+    const ticket = await setWidgetOwner("same:space");
+    await publishCalendarWidget(occurrences(), ticket);
+    const saved = JSON.stringify(lastData());
+    (WidgetNative!.getPayload as jest.Mock).mockReturnValueOnce(saved);
+    (WidgetNative!.clearNavigation as jest.Mock).mockClear();
+    await publishCalendarWidget([], ticket, "2026-08-09", true);
+    expect(JSON.stringify(lastData())).toBe(saved);
+    expect(WidgetNative!.clearNavigation).not.toHaveBeenCalled();
+    await setWidgetOwner("same:new-space");
+    expect(WidgetNative!.clearNavigation).toHaveBeenCalledTimes(1);
+    expect(lastData().coverage).toBeNull();
     expect(lastData().items).toEqual([]);
 });

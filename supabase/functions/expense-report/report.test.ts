@@ -50,8 +50,8 @@ Deno.test("completed weekly and monthly periods use Singapore boundaries", () =>
     assertEquals(weekly.startUtc, "2026-08-23T16:00:00.000Z");
     assertEquals(weekly.endUtc, "2026-08-30T16:00:00.000Z");
     assertEquals(weekly.previousStartUtc, "2026-08-16T16:00:00.000Z");
-    assertEquals(weekly.periodLabel, "24–30 August 2026");
-    assertEquals(weekly.comparisonLabel, "17–23 August");
+    assertEquals(weekly.periodLabel, "24/08/2026–30/08/2026");
+    assertEquals(weekly.comparisonLabel, "17/08/2026–23/08/2026");
 
     const monthly = getCompletedReportPeriod(
         "monthly",
@@ -62,6 +62,21 @@ Deno.test("completed weekly and monthly periods use Singapore boundaries", () =>
     assertEquals(monthly.previousStartUtc, "2026-06-30T16:00:00.000Z");
     assertEquals(monthly.periodLabel, "August 2026");
     assertEquals(monthly.comparisonLabel, "July");
+});
+
+Deno.test("weekly year-boundary display ranges preserve ISO period identities and month-only labels", () => {
+    const period = getCompletedReportPeriod("weekly", new Date("2027-01-04T00:05:00+08:00"));
+    assertEquals(period.periodLabel, "28/12/2026–03/01/2027");
+    assertEquals(period.comparisonLabel, "21/12/2026–27/12/2026");
+    assertEquals(period.summaryLabel, "28/12/2026–03/01/2027");
+    assertEquals(period.startDate, "2026-12-28");
+    assertEquals(period.endDate, "2027-01-04");
+    assertEquals(period.startUtc, "2026-12-27T16:00:00.000Z");
+    const monthly = getCompletedReportPeriod("monthly", new Date("2028-03-01T00:05:00+08:00"));
+    assertEquals(monthly.periodLabel, "February 2028");
+    assertEquals(monthly.summaryLabel, "February");
+    assertEquals(monthly.startDate, "2028-02-01");
+    assertEquals(monthly.endDate, "2028-03-01");
 });
 
 Deno.test("monetary normalization matches the mobile analytics rules", () => {
@@ -301,9 +316,9 @@ Deno.test("weekly and monthly reports use the same formatter structure", () => {
         bubuUserId: "bubu-id",
     });
     const weeklyText = formatExpenseReport(weekly);
-    assert(weeklyText.startsWith("BubuDudu Weekly Finance Report\n24–30 August 2026"));
-    assert(weeklyText.includes("Compared with 17–23 August"));
-    assert(weeklyText.includes("24–30 August Summary"));
+    assert(weeklyText.startsWith("BubuDudu Weekly Finance Report\n24/08/2026–30/08/2026"));
+    assert(weeklyText.includes("Compared with 17/08/2026–23/08/2026"));
+    assert(weeklyText.includes("24/08/2026–30/08/2026 Summary"));
 
     const monthlyPeriod = getCompletedReportPeriod(
         "monthly",

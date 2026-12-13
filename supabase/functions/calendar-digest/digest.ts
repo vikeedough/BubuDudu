@@ -8,16 +8,7 @@ import {
     timeInSingapore,
 } from "../_shared/calendar.ts";
 import { TelegramSendError } from "../expense-report/telegram.ts";
-
-function formatDigestDate(date: string): string {
-    const [year, month, day] = date.split("-").map(Number);
-    const suffix = day % 100 >= 11 && day % 100 <= 13
-        ? "th"
-        : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[day % 10] ?? "th";
-    const monthName = new Intl.DateTimeFormat("en-GB", { month: "long", timeZone: "UTC" })
-        .format(new Date(Date.UTC(year, month - 1, day)));
-    return `${day}${suffix} ${monthName} ${year}`;
-}
+import { formatDisplayDate } from "../_shared/display-date.ts";
 function formatDigestTime(value: string): string {
     const [hour, minute] = timeInSingapore(value).split(":").map(Number);
     return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
@@ -37,17 +28,17 @@ export function formatCalendarDigest(
     );
     const upcoming = occurrences.filter((e) => occurrenceStart(e) > today);
     const line = (e: CalendarOccurrence, future: boolean) => {
-        const date = future ? bold(occurrenceStart(e)) + " · " : "";
+        const date = future ? bold(formatDisplayDate(occurrenceStart(e))) + " · " : "";
         const time = e.is_all_day
             ? "All day"
             : `${formatDigestTime(e.starts_at!)} – ${formatDigestTime(e.ends_at!)}`;
         const span = occurrenceStart(e) !== occurrenceEnd(e)
-            ? ` (through ${occurrenceEnd(e)})`
+            ? ` (through ${formatDisplayDate(occurrenceEnd(e))})`
             : "";
         const title = e.title.replace(/[\r\n\t]+/g, " ");
         return `• ${date}${italic(time)} · ${format === "html" ? escapeHtml(title) : title}${span}`;
     };
-    const sections = [bold(formatDigestDate(today))];
+    const sections = [bold(formatDisplayDate(today))];
     if (happening.length) {
         sections.push(bold("Today") + "\n" + happening.map((e) => line(e, false)).join("\n"));
     }

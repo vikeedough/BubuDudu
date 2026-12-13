@@ -21,6 +21,11 @@ public class CalendarWidgetModule: Module {
       guard let url = self.payloadURL else { return nil }
       return try? String(contentsOf: url, encoding: .utf8)
     }
+    Function("clearNavigation") {
+      if let url = self.payloadURL?.deletingLastPathComponent().appendingPathComponent("calendar-month.json") {
+        try? FileManager.default.removeItem(at: url)
+      }
+    }
     Function("scheduleMidnight") { /* WidgetKit supplies the timeline clock. */ }
   }
 }

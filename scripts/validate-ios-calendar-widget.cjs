@@ -48,6 +48,7 @@ async function validate() {
             const settings = project.pbxXCBuildConfigurationSection()[ref.value].buildSettings;
             assert.equal(settings.PRODUCT_BUNDLE_IDENTIFIER.replaceAll('"', ""), `${bundle}.calendarwidget`);
             assert.equal(settings.APPLICATION_EXTENSION_API_ONLY, "YES");
+            assert.equal(String(settings.IPHONEOS_DEPLOYMENT_TARGET), "15.1");
         }
         const sections = project.hash.project.objects;
         for (const [type, expected] of [["PBXSourcesBuildPhase", 2], ["PBXResourcesBuildPhase", 2], ["PBXFrameworksBuildPhase", 2]]) {
@@ -77,6 +78,13 @@ async function validate() {
         for (const font of info.UIAppFonts) assert.ok(fs.existsSync(path.join(directory, font)));
         const swift = fs.readFileSync(path.join(directory, "CalendarWidget.swift"), "utf8");
         assert.ok(swift.includes(".supportedFamilies([.systemSmall, .systemMedium, .systemLarge])"));
+        for (const snippet of ["@available(iOS 17.0, *)", "if #available(iOS 17.0, *)", "CalendarMonthIntent: AppIntent",
+            "openAppWhenRun: Bool = false", "Button(intent: CalendarMonthIntent(previous ? -1 : 1))", "Button(intent: CalendarMonthIntent(0))",
+            "CalendarStorage.pinned()", "calendar-month.json", "bounds.includes(target)", "CalendarStorage.load(), 35",
+            "date == entry.day", "alignment: multi ? .center : .leading", ".allowsHitTesting(false)", "Link(destination: itemURL(date))",
+            ".truncationMode(.tail)", "row >= 62 ? 3", "values.isExcludedFromBackup = true"]) assert.ok(swift.includes(snippet), snippet);
+        assert.ok(swift.indexOf("try JSONEncoder().encode(target).write") < swift.indexOf("WidgetCenter.shared.reloadTimelines"));
+        assert.doesNotMatch(swift, /Supabase|URLSession/);
         console.log(`PASS ${variant}: extension, signing, sources, fonts, framework links, embedding, App Group and repeat generation`);
     }
     console.log(`Generated iOS files: ${root}\nXcode compilation/device rendering must still be tested on macOS.`);

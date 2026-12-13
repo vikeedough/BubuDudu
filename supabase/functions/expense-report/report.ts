@@ -1,3 +1,5 @@
+import { formatDisplayDate } from "../_shared/display-date.ts";
+
 export const REPORT_TIME_ZONE = "Asia/Singapore";
 export const REPORT_BASE_CURRENCY = "SGD";
 
@@ -135,50 +137,9 @@ function formatCalendarDate(
     }).format(new Date(Date.UTC(year, month, day, 12)));
 }
 
-function formatWeeklyRange(start: Date, end: Date, includeYear: boolean) {
-    const startCalendar = singaporeCalendarDate(start);
+function formatWeeklyRange(start: Date, end: Date) {
     const inclusiveEnd = new Date(end.getTime() - DAY_MS);
-    const endCalendar = singaporeCalendarDate(inclusiveEnd);
-    const sameMonth = startCalendar.year === endCalendar.year &&
-        startCalendar.month === endCalendar.month;
-    const sameYear = startCalendar.year === endCalendar.year;
-
-    if (sameMonth) {
-        const startDay = String(startCalendar.day);
-        const endText = formatCalendarDate(
-            endCalendar.year,
-            endCalendar.month,
-            endCalendar.day,
-            {
-                day: "numeric",
-                month: "long",
-                year: includeYear ? "numeric" : undefined,
-            },
-        );
-        return `${startDay}–${endText}`;
-    }
-
-    const startText = formatCalendarDate(
-        startCalendar.year,
-        startCalendar.month,
-        startCalendar.day,
-        {
-            day: "numeric",
-            month: "long",
-            year: !sameYear || includeYear ? "numeric" : undefined,
-        },
-    );
-    const endText = formatCalendarDate(
-        endCalendar.year,
-        endCalendar.month,
-        endCalendar.day,
-        {
-            day: "numeric",
-            month: "long",
-            year: includeYear ? "numeric" : undefined,
-        },
-    );
-    return `${startText}–${endText}`;
+    return `${formatDisplayDate(dateOnlyInSingapore(start))}–${formatDisplayDate(dateOnlyInSingapore(inclusiveEnd))}`;
 }
 
 export function getCompletedReportPeriod(
@@ -206,7 +167,7 @@ export function getCompletedReportPeriod(
     }
 
     const periodLabel = mode === "weekly"
-        ? formatWeeklyRange(start, end, true)
+        ? formatWeeklyRange(start, end)
         : formatCalendarDate(
             singaporeCalendarDate(start).year,
             singaporeCalendarDate(start).month,
@@ -217,13 +178,13 @@ export function getCompletedReportPeriod(
     const previousStartCalendar = singaporeCalendarDate(previousStart);
     const comparisonCrossesYear = previousStartCalendar.year !== startCalendar.year;
     const comparisonLabel = mode === "weekly"
-        ? formatWeeklyRange(previousStart, start, comparisonCrossesYear)
+        ? formatWeeklyRange(previousStart, start)
         : formatCalendarDate(previousStartCalendar.year, previousStartCalendar.month, 1, {
             month: "long",
             year: comparisonCrossesYear ? "numeric" : undefined,
         });
     const summaryLabel = mode === "weekly"
-        ? formatWeeklyRange(start, end, false)
+        ? formatWeeklyRange(start, end)
         : formatCalendarDate(
             singaporeCalendarDate(start).year,
             singaporeCalendarDate(start).month,

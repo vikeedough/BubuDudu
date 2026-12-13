@@ -21,7 +21,7 @@ jest.mock("react-native-gesture-handler", () => ({
     GestureDetector: ({ children }: { children: React.ReactNode }) => children,
     Gesture: { Native: () => ({ simultaneousWithExternalGesture: jest.fn() }), Pan: () => {
         const gesture: Record<string, jest.Mock> = {};
-        for (const name of ["enabled", "maxPointers", "activeOffsetX", "failOffsetY", "onStart", "onUpdate", "onEnd", "onFinalize"]) gesture[name] = jest.fn(() => gesture);
+        for (const name of ["enabled", "maxPointers", "activeOffsetX", "failOffsetY", "onBegin", "onStart", "onUpdate", "onEnd", "onFinalize"]) gesture[name] = jest.fn(() => gesture);
         return gesture;
     } },
 }));
@@ -66,10 +66,36 @@ it("labels MOM's observed replacement in the selected-day agenda", async () => {
     jest.setSystemTime(new Date("2026-08-10T00:00:00+08:00"));
     const view = render(<CalendarScreen />);
     await waitFor(() => expect(view.getByLabelText("Add event")).not.toBeDisabled());
-    expect(view.getByText("National Day (Observed)")).toBeTruthy();
+    expect(view.getByLabelText("Open National Day (Observed)")).toBeTruthy();
+    expect(view.getByLabelText("Select 2026-08-10: National Day (Observed)")).toBeTruthy();
     fireEvent.press(view.getByLabelText("Open National Day (Observed)"));
     expect(view.getAllByText("Monday, 10th August 2026")).toHaveLength(2);
     expect(view.queryByText("Edit")).toBeNull();
+});
+it("shows all agenda items after overflow selection, while only agenda taps open details", async () => {
+    mockState.events = Array.from({ length: 5 }, (_, i) => ({ ...event, id: `event${i}`, title: `Busy ${i}`, recurrence_rule: null }));
+    const view = render(<CalendarScreen />);
+    await waitFor(() => expect(view.getByLabelText("Add event")).not.toBeDisabled());
+    fireEvent.press(view.getByLabelText("2026-10-04, 2 more events"));
+    expect(view.getAllByLabelText(/^Open Busy/)).toHaveLength(5);
+    fireEvent.press(view.getByLabelText("Select 2026-10-04: Busy 0"));
+    expect(view.queryByText("Edit")).toBeNull();
+    fireEvent.press(view.getByLabelText("Open Busy 4"));
+    expect(view.getByText("Edit")).toBeTruthy();
+});
+it.each([true, false])("formats only the agenda card range as DD/MM/YYYY (all-day %s)", async (allDay) => {
+    mockState.events = [{ ...event, title: "Year-end plan", recurrence_rule: null, is_all_day: allDay,
+        start_date: allDay ? "2026-10-03" : null, end_date: allDay ? "2026-10-05" : null,
+        starts_at: allDay ? null : "2026-10-03T13:00:00Z", ends_at: allDay ? null : "2026-10-05T01:00:00Z" }];
+    const view = render(<CalendarScreen />);
+    await waitFor(() => expect(view.getByLabelText("Add event")).not.toBeDisabled());
+    expect(view.getByText("03/10/2026 – 05/10/2026")).toBeTruthy();
+    expect(view.getByText("Sunday, 4th October 2026")).toBeTruthy();
+    expect(view.getByText("Sunday, 4 October")).toBeTruthy();
+    expect(view.getByText(allDay ? "All day" : "21:00 – 09:00")).toBeTruthy();
+    fireEvent.press(view.getByLabelText("Open Year-end plan"));
+    expect(view.getByText("Saturday, 3rd October 2026")).toBeTruthy();
+    expect(view.getByText("to Monday, 5th October 2026")).toBeTruthy();
 });
 it("matches Expenses title/date structure, keeps today's Singapore date on day/month changes, and opens the editor with the shared FAB", async () => {
     const view = render(<CalendarScreen />);

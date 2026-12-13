@@ -44,6 +44,8 @@ class CalendarMidnightWorker(context: Context, params: WorkerParameters): Worker
   }
 }
 
+private fun monthFile(context: Context, id: Int) = AtomicFile(File(context.noBackupFilesDir, "calendar-month-$id"))
+
 class CalendarWidgetModule: Module() {
   override fun definition() = ModuleDefinition {
     Name("BubuDuduCalendarWidget")
@@ -62,6 +64,24 @@ class CalendarWidgetModule: Module() {
     Function("getPayload") {
       val file = AtomicFile(File(requireNotNull(appContext.reactContext).noBackupFilesDir, "calendar-widget.json"))
       if (file.baseFile.exists()) String(file.readFully(), Charsets.UTF_8) else null
+    }
+    // The headless task and foreground refresh share the React host. Keep
+    // one tiny atomic record per instance, separate from snapshot writes.
+    Function("getMonth") { id: Int ->
+      val file = monthFile(requireNotNull(appContext.reactContext), id)
+      if (file.baseFile.exists()) String(file.readFully(), Charsets.UTF_8) else null
+    }
+    Function("setMonth") { id: Int, month: String? ->
+      val file = monthFile(requireNotNull(appContext.reactContext), id)
+      if (month == null) file.delete() else {
+        val output = file.startWrite()
+        try { output.write(month.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
+        catch (error: Exception) { file.failWrite(output); throw error }
+      }
+    }
+    Function("clearNavigation") {
+      val context = requireNotNull(appContext.reactContext)
+      context.noBackupFilesDir.listFiles()?.filter { it.name.startsWith("calendar-month-") }?.forEach { it.delete() }
     }
     Function("scheduleMidnight") { scheduleCalendarMidnight(requireNotNull(appContext.reactContext)) }
   }

@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TouchableOpacity } from "react-native";
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import CalendarEventDetails from "@/components/calendar/CalendarEventDetails";
@@ -17,6 +17,7 @@ import { useAuthContext } from "@/hooks/useAuthContext";
 import { useCalendarMonthPages } from "@/hooks/useCalendarMonthPages";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { calendarWindowKey, useCalendarStore } from "@/stores/CalendarStore";
+import { formatDisplayDate } from "@/supabase/functions/_shared/display-date";
 import { dateInSingapore, expandOccurrences, occurrenceEnd, occurrenceStart, timeInSingapore } from "@/utils/calendar";
 import { calendarDisplayItems, displayItemsOnDate } from "@/utils/calendar-display";
 import { getSpaceId } from "@/utils/secure-store";
@@ -29,6 +30,7 @@ export default function CalendarScreen() {
     const userId = session?.user.id;
     const { date: linkedDate } = useLocalSearchParams<{ date?: string }>();
     const [spaceId, setSpaceId] = useState<string | null>(null);
+    const [todayRequest, setTodayRequest] = useState(0);
     const [{ selected, month }, setCalendarDate] = useState(() => {
         const selected = dateInSingapore();
         return { selected, month: selected.slice(0, 7) };
@@ -79,21 +81,27 @@ export default function CalendarScreen() {
         finally { setBusy(false); }
     };
     return <SafeAreaView style={styles.root}>
-        <CalendarHeader onToday={() => { const selected = dateInSingapore(); setCalendarDate({ month: selected.slice(0, 7), selected }); }} />
+        <View style={styles.headerInset}><CalendarHeader onToday={() => {
+            const selected = dateInSingapore();
+            setTodayRequest((value) => value + 1); // Also supersede a swipe leaving this same month.
+            setCalendarDate({ month: selected.slice(0, 7), selected });
+        }} /></View>
         <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
             {error && <CustomText accessibilityRole="alert" style={styles.error}>{error}</CustomText>}
-            <MonthCalendar month={month} selected={selected} occurrences={occurrences} adjacentOccurrences={adjacentOccurrences} onMonth={changeMonth} onSelect={(selected) => { setCalendarDate({ month: selected.slice(0, 7), selected }); }} />
-            <CustomText weight="bold" style={styles.agendaTitle}>{new Date(selected + "T00:00:00Z").toLocaleDateString("en-SG", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" })}</CustomText>
-            {loading && !cached && <ActivityIndicator color={Colors.darkGreenText} />}
-            {(!loading || !!cached) && !error && agenda.length === 0 && <CustomText style={styles.subtitle}>No events planned!</CustomText>}
-            {agenda.map((item) => {
-                const event = item.kind === "event" ? item.occurrence : null;
-                return <TouchableOpacity key={item.key} accessibilityLabel={`Open ${item.title}`} onPress={() => { if (item.kind === "holiday") setHolidayDetail(item.holiday); else setDetail(item.occurrence); setAction(null); setActionError(null); }} style={[styles.event, { borderLeftColor: Colors[item.colour] }]}>
-                    <CustomText weight="bold" style={styles.eventTitle}>{item.title}</CustomText>
-                    <CustomText style={styles.subtitle}>{event ? (event.is_all_day ? "All day" : `${timeInSingapore(event.starts_at!)} – ${timeInSingapore(event.ends_at!)}`) + (event.recurrence_rule ? " · Repeats" : "") : "Public holiday · All day"}</CustomText>
-                    {event && occurrenceStart(event) !== occurrenceEnd(event) && <CustomText style={styles.subtitle}>{occurrenceStart(event)} – {occurrenceEnd(event)}</CustomText>}
-                </TouchableOpacity>;
-            })}
+            <MonthCalendar todayRequest={todayRequest} month={month} selected={selected} occurrences={occurrences} adjacentOccurrences={adjacentOccurrences} onMonth={changeMonth} onSelect={(selected) => { setCalendarDate({ month: selected.slice(0, 7), selected }); }} />
+            <View style={styles.agenda}>
+                <CustomText weight="bold" style={styles.agendaTitle}>{new Date(selected + "T00:00:00Z").toLocaleDateString("en-SG", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" })}</CustomText>
+                {loading && !cached && <ActivityIndicator color={Colors.darkGreenText} />}
+                {(!loading || !!cached) && !error && agenda.length === 0 && <CustomText style={styles.subtitle}>No events planned!</CustomText>}
+                {agenda.map((item) => {
+                    const event = item.kind === "event" ? item.occurrence : null;
+                    return <TouchableOpacity key={item.key} accessibilityLabel={`Open ${item.title}`} onPress={() => { if (item.kind === "holiday") setHolidayDetail(item.holiday); else setDetail(item.occurrence); setAction(null); setActionError(null); }} style={[styles.event, { borderLeftColor: Colors[item.colour] }]}>
+                        <CustomText weight="bold" style={styles.eventTitle}>{item.title}</CustomText>
+                        <CustomText style={styles.subtitle}>{event ? (event.is_all_day ? "All day" : `${timeInSingapore(event.starts_at!)} – ${timeInSingapore(event.ends_at!)}`) + (event.recurrence_rule ? " · Repeats" : "") : "Public holiday · All day"}</CustomText>
+                        {event && occurrenceStart(event) !== occurrenceEnd(event) && <CustomText style={styles.subtitle}>{formatDisplayDate(occurrenceStart(event))} – {formatDisplayDate(occurrenceEnd(event))}</CustomText>}
+                    </TouchableOpacity>;
+                })}
+            </View>
         </ScrollView>
         <FloatingAddButton accessibilityLabel="Add event" disabled={!spaceId} onPress={() => setEditor({})} />
         {holidayDetail && <CalendarHolidayDetails holiday={holidayDetail} onClose={() => setHolidayDetail(null)} />}
@@ -104,8 +112,10 @@ export default function CalendarScreen() {
     </SafeAreaView>;
 }
 const styles = StyleSheet.create({
-    root: { flex: 1, backgroundColor: Colors.backgroundPink, paddingTop: 20, paddingHorizontal: 25 },
-    content: { paddingBottom: 100, gap: 16 },
+    root: { flex: 1, backgroundColor: Colors.backgroundPink, paddingTop: 20, paddingHorizontal: 10 },
+    headerInset: { paddingHorizontal: 15 },
+    agenda: { paddingHorizontal: 15, gap: 16 },
+    content: { paddingBottom: 210, gap: 16 },
     subtitle: { fontSize: 13, color: Colors.brownText },
     agendaTitle: { fontSize: 17, color: Colors.darkGreenText, marginTop: 4 },
     event: { ...shadowStyle, backgroundColor: Colors.white, borderRadius: 12, borderLeftWidth: 6, padding: 16, gap: 8 },

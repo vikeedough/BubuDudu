@@ -16,7 +16,7 @@ import type { CalendarEvent, CalendarOccurrence } from "@/types/calendar";
 
 type PanEvent = { translationX: number; translationY: number; velocityX: number };
 const mockPan: Record<string, jest.Mock> = {};
-const mockHandlers: { start?: () => void; update?: (e: PanEvent) => void; end?: (e: PanEvent, success: boolean) => void; finalize?: () => void } = {};
+const mockHandlers: { begin?: () => void; start?: () => void; update?: (e: PanEvent) => void; end?: (e: PanEvent, success: boolean) => void; finalize?: () => void } = {};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 jest.mock("react-native-reanimated", () => require("../mocks/calendarPager").reanimatedMock);
 jest.mock("react-native-gesture-handler", () => ({
@@ -25,7 +25,7 @@ jest.mock("react-native-gesture-handler", () => ({
     GestureDetector: ({ children }: { children: React.ReactNode }) => children,
     Gesture: { Native: () => ({ simultaneousWithExternalGesture: jest.fn() }), Pan: () => {
         for (const name of ["enabled", "maxPointers", "activeOffsetX", "failOffsetY"]) mockPan[name] = jest.fn(() => mockPan);
-        for (const [method, key] of [["onStart", "start"], ["onUpdate", "update"], ["onEnd", "end"], ["onFinalize", "finalize"]] as const) {
+        for (const [method, key] of [["onBegin", "begin"], ["onStart", "start"], ["onUpdate", "update"], ["onEnd", "end"], ["onFinalize", "finalize"]] as const) {
             mockPan[method] = jest.fn((handler) => { mockHandlers[key] = handler; return mockPan; });
         }
         return mockPan;
@@ -51,7 +51,7 @@ function measure(view: ReturnType<typeof render>, width = 320) {
 }
 function drag(x: number, y = 0, velocityX = 0, success = true) {
     const e = { translationX: x, translationY: y, velocityX };
-    act(() => { mockHandlers.start!(); mockHandlers.update!(e); mockHandlers.end!(e, success); mockHandlers.finalize!(); });
+    act(() => { mockHandlers.begin!(); mockHandlers.start!(); mockHandlers.update!(e); mockHandlers.end!(e, success); mockHandlers.finalize!(); });
 }
 beforeEach(() => { pagerAnimation.reset(); mockState.events = []; mockState.load.mockClear(); mockUseCalendarStore.mockReturnValue(mockState); });
 it("prepares three equal-width clipped 42-day grids, preserving indicators and year boundaries", () => {
@@ -61,22 +61,24 @@ it("prepares three equal-width clipped 42-day grids, preserving indicators and y
     measure(view);
     for (const month of ["2026-09", "2026-10", "2026-11"]) {
         const page = view.getByTestId(`calendar-month-page-${month}`, { includeHiddenElements: true });
-        expect(within(page).getAllByRole("button", { includeHiddenElements: true })).toHaveLength(42);
+        expect(within(page).getAllByLabelText(/^\d{4}-\d{2}-\d{2}, \d+ events$/, { includeHiddenElements: true })).toHaveLength(42);
         expect(StyleSheet.flatten(view.getByTestId(`calendar-page-slot-${month}`, { includeHiddenElements: true }).props.style).width).toBe(320);
     }
     expect(StyleSheet.flatten(view.getByTestId("calendar-month-viewport").props.style).overflow).toBe("hidden");
     expect(pagerAnimation.style().transform[0].translateX).toBe(-320);
     const cell = view.getByLabelText("2026-10-05, 1 events");
     expect(cell.props.accessibilityState.selected).toBe(true);
-    expect(cell.findAll((node: { props: { style?: StyleProp<ViewStyle> } }) => StyleSheet.flatten(node.props.style)?.backgroundColor === Colors.green).length).toBeGreaterThan(0);
+    expect(view.getByLabelText("Select 2026-10-05: Plan")).toBeTruthy();
+    expect(view.getByTestId(`month-event-2026-10-2026-10-04-${occurrence.key}`).findAll((node: { props: { style?: StyleProp<ViewStyle> } }) => StyleSheet.flatten(node.props.style)?.backgroundColor === Colors.green).length).toBeGreaterThan(0);
     const nextCell = view.getByLabelText("2026-11-15, 1 events", { includeHiddenElements: true });
-    expect(nextCell.findAll((node: { props: { style?: StyleProp<ViewStyle> } }) => StyleSheet.flatten(node.props.style)?.backgroundColor === Colors.pink).length).toBeGreaterThan(0);
+    expect(nextCell).toBeTruthy();
+    expect(view.getByTestId(`month-event-2026-11-2026-11-15-${nextOccurrence.key}`, { includeHiddenElements: true }).findAll((node: { props: { style?: StyleProp<ViewStyle> } }) => StyleSheet.flatten(node.props.style)?.backgroundColor === Colors.pink).length).toBeGreaterThan(0);
     expect(offsetMonth("2027-01", -1)).toBe("2026-12"); expect(offsetMonth("2026-12", 1)).toBe("2027-01");
 });
 it("follows a held finger continuously before release without committing, and blocks arrows during pan", () => {
     const onMonth = jest.fn();
     const view = render(<MonthCalendar month="2026-10" selected="2026-10-05" occurrences={[]} onMonth={onMonth} onSelect={jest.fn()} />);
-    measure(view); act(() => mockHandlers.start!());
+    measure(view); act(() => { mockHandlers.begin!(); mockHandlers.start!(); });
     act(() => mockHandlers.update!({ translationX: 80, translationY: 1, velocityX: 0 }));
     expect(pagerAnimation.style().transform[0].translateX).toBe(-240);
     act(() => mockHandlers.update!({ translationX: 160, translationY: 2, velocityX: 0 }));
@@ -130,6 +132,152 @@ it("commits arrows/swipes coherently, rejects rapid input, and rebuilds centered
     fireEvent.press(view.getByLabelText("2026-11-05, 0 events")); expect(view.getByLabelText("2026-11-05, 0 events").props.accessibilityState.selected).toBe(true);
     drag(30); act(() => pagerAnimation.finish()); expect(view.getByLabelText("2026-11-05, 0 events").props.accessibilityState.selected).toBe(true);
 });
+it.each([-160, 40])("recovers after an interrupted settle at x=%s and ignores its late callback", (x) => {
+    const onMonth = jest.fn();
+    const view = render(<MonthCalendar month="2026-10" selected="2026-10-05" occurrences={[]} onMonth={onMonth} onSelect={jest.fn()} />);
+    measure(view);
+    drag(x);
+    const stale = pagerAnimation.completions[0];
+    act(() => pagerAnimation.finish(false));
+    expect(pagerAnimation.style().transform[0].translateX).toBe(-320);
+    drag(160);
+    expect(pagerAnimation.completions).toHaveLength(1);
+    act(() => { stale(false); stale(true); pagerAnimation.finish(); });
+    expect(onMonth.mock.calls).toEqual([[-1]]);
+});
+
+it("keeps a native pan registered across commits and accepts the next swipe with the new month", () => {
+    const onMonth = jest.fn();
+    const page = (month: string) => <MonthCalendar month={month} selected={month + "-01"} occurrences={[]} onMonth={onMonth} onSelect={jest.fn()} />;
+    const view = render(page("2026-10"));
+    measure(view);
+    const registered = { ...mockHandlers };
+    drag(-160);
+    act(() => pagerAnimation.finish());
+    view.rerender(page("2026-11"));
+    const e = { translationX: -150, translationY: 0, velocityX: 0 };
+    act(() => { registered.begin!(); registered.start!(); registered.update!(e); registered.end!(e, true); registered.finalize!(); });
+    act(() => pagerAnimation.finish());
+    expect(onMonth.mock.calls).toEqual([[1], [1]]);
+    expect(mockHandlers.end).toBe(registered.end);
+});
+
+it("recovers from failure before activation and cancellation without onEnd", () => {
+    const onMonth = jest.fn();
+    const view = render(<MonthCalendar month="2026-10" selected="2026-10-05" occurrences={[]} onMonth={onMonth} onSelect={jest.fn()} />);
+    measure(view);
+    act(() => { mockHandlers.begin!(); mockHandlers.finalize!(); });
+    expect(pagerAnimation.completions).toHaveLength(0);
+    act(() => {
+        mockHandlers.begin!(); mockHandlers.start!();
+        mockHandlers.update!({ translationX: 160, translationY: 0, velocityX: 0 });
+        mockHandlers.finalize!();
+    });
+    expect(pagerAnimation.completions).toHaveLength(1);
+    act(() => pagerAnimation.finish());
+    expect(onMonth).not.toHaveBeenCalled();
+    drag(-160);
+    act(() => pagerAnimation.finish());
+    expect(onMonth.mock.calls).toEqual([[1]]);
+});
+
+it("recovers if a new pan begins after a drag lost its terminal callbacks", () => {
+    const onMonth = jest.fn();
+    const view = render(<MonthCalendar month="2026-10" selected="2026-10-05" occurrences={[]} onMonth={onMonth} onSelect={jest.fn()} />);
+    measure(view);
+    act(() => {
+        mockHandlers.begin!(); mockHandlers.start!();
+        mockHandlers.update!({ translationX: -120, translationY: 0, velocityX: 0 });
+    });
+    drag(-160); // Only snap back the abandoned drag.
+    act(() => pagerAnimation.finish());
+    expect(onMonth).not.toHaveBeenCalled();
+    drag(160);
+    act(() => pagerAnimation.finish());
+    expect(onMonth.mock.calls).toEqual([[-1]]);
+});
+
+it("rejects overlapping pans through settle, JS commit and UI reset, then accepts rapid reversals", async () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-10-05T01:00:00Z"));
+    (getSpaceId as jest.Mock).mockResolvedValue("space");
+    const view = render(<CalendarScreen />);
+    await waitFor(() => expect(view.getByLabelText("Add event")).not.toBeDisabled());
+    measure(view);
+    const loads = mockState.load.mock.calls.length;
+    pagerAnimation.deferJS = pagerAnimation.deferUI = true;
+    let month = "2026-10";
+    const e = { translationX: 160, translationY: 0, velocityX: 0 };
+    for (const direction of [1, 1, 1, -1, -1, -1, 1, -1, 1, -1]) {
+        drag(-160 * direction);
+        drag(160 * direction); // Rejection and finalize must leave the first settle alone.
+        expect(pagerAnimation.completions).toHaveLength(1);
+        act(() => pagerAnimation.finish());
+        drag(-160);
+        expect(pagerAnimation.jsQueue).toHaveLength(1);
+        expect(view.UNSAFE_getByType(MonthCalendar).props.month).toBe(month);
+        const staleJS = pagerAnimation.jsQueue[0];
+        act(() => pagerAnimation.flushJS());
+        month = offsetMonth(month, direction);
+        expect(view.UNSAFE_getByType(MonthCalendar).props).toMatchObject({ month, selected: month + "-01" });
+        expect(pagerAnimation.uiQueue).toHaveLength(1);
+        act(() => {
+            mockHandlers.begin!(); // Touch down before the layout worklet, activate after.
+            pagerAnimation.flushUI();
+            mockHandlers.start!(); mockHandlers.update!(e); mockHandlers.end!(e, true); mockHandlers.finalize!();
+            staleJS();
+        });
+        expect(pagerAnimation.completions).toHaveLength(0);
+        expect(pagerAnimation.style().transform[0].translateX).toBe(-320);
+    }
+    expect(mockState.load).toHaveBeenCalledTimes(loads + 10);
+    expect(view.getByText("Thursday, 1 October")).toBeTruthy();
+    pagerAnimation.deferJS = pagerAnimation.deferUI = false;
+    fireEvent.press(view.getByLabelText("Next month"));
+    act(() => pagerAnimation.finish());
+    expect(view.getByText("Sunday, 1 November")).toBeTruthy();
+    drag(160);
+    act(() => pagerAnimation.finish());
+    expect(view.getByText("Thursday, 1 October")).toBeTruthy();
+    jest.useRealTimers();
+});
+
+it("Today supersedes pending work even in the same month and stale resets cannot interrupt a later swipe", async () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-10-05T01:00:00Z"));
+    (getSpaceId as jest.Mock).mockResolvedValue("space");
+    mockState.events = [event];
+    const view = render(<CalendarScreen />);
+    await waitFor(() => expect(view.getByLabelText("Add event")).not.toBeDisabled());
+    measure(view);
+    const today = () => fireEvent.press(view.getByLabelText("Go to today"));
+    pagerAnimation.deferJS = true;
+    drag(-160);
+    act(() => pagerAnimation.finish());
+    today();
+    act(() => pagerAnimation.flushJS());
+    expect(view.getByLabelText("Open Plan")).toBeTruthy();
+    expect(pagerAnimation.style().transform[0].translateX).toBe(-320);
+    pagerAnimation.deferJS = false;
+    pagerAnimation.deferUI = true;
+    drag(-160);
+    act(() => pagerAnimation.finish());
+    const staleReset = pagerAnimation.uiQueue.shift()!;
+    expect(view.getByText("November 2026")).toBeTruthy();
+    today();
+    act(() => pagerAnimation.flushUI());
+    pagerAnimation.deferUI = false;
+    drag(-160);
+    act(() => { staleReset(); pagerAnimation.finish(); });
+    expect(view.getByText("Sunday, 1 November")).toBeTruthy();
+    drag(-160);
+    today();
+    act(() => pagerAnimation.finish());
+    expect(view.getByLabelText("Open Plan")).toBeTruthy();
+    drag(-160);
+    act(() => pagerAnimation.finish());
+    expect(view.getByText("Sunday, 1 November")).toBeTruthy();
+    jest.useRealTimers();
+});
+
 it("ignores stale completion after external navigation, resize or unmount", () => {
     const onMonth = jest.fn(), onSelect = jest.fn();
     const view = render(<MonthCalendar month="2026-10" selected="2026-10-05" occurrences={[]} onMonth={onMonth} onSelect={onSelect} />);
@@ -219,6 +367,13 @@ it.each(["swipe", "arrow"])("%s handoff retains the destination page and its pix
     expect(screen.UNSAFE_getByType(MonthCalendar).props).toMatchObject({ month: "2026-10", selected: "2026-10-01" });
     expect(screen.getByLabelText("Open October first")).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(calls);
+    pagerAnimation.deferJS = false;
+    for (const x of [-160, 160, -160, 160]) {
+        drag(x); drag(-x);
+        act(() => pagerAnimation.finish());
+        expect(screen.getByLabelText(x < 0 ? "Open November first" : "Open October first")).toBeTruthy();
+        expect(fetchMock).toHaveBeenCalledTimes(calls);
+    }
     screen.unmount(); realStore.getState().clear(); jest.useRealTimers();
 });
 it.each([
