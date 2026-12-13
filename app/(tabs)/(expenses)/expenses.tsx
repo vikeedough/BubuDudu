@@ -21,7 +21,7 @@ import ExpenseBudgetView from "@/components/expenses/ExpenseBudgetView";
 import ExpenseCategoryExpensesModal from "@/components/expenses/ExpenseCategoryExpensesModal";
 import ExpenseFloatingActionMenu from "@/components/expenses/ExpenseFloatingActionMenu";
 import ExpenseModal from "@/components/expenses/ExpenseModal";
-import ExpenseRow from "@/components/expenses/ExpenseRow";
+import SwipeableExpenseRow from "@/components/expenses/SwipeableExpenseRow";
 import { Colors } from "@/constants/colors";
 import { useAuthContext } from "@/hooks/useAuthContext";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
@@ -146,6 +146,7 @@ function PeriodNavigator({
                 weight="semibold"
                 style={styles.periodNavigatorLabel}
                 numberOfLines={1}
+                adjustsFontSizeToFit
             >
                 {getExpensePeriodLabel(period, anchorDate)}
             </CustomText>
@@ -196,6 +197,7 @@ const Expenses = () => {
     const [budgetAnchorDate, setBudgetAnchorDate] = useState(new Date());
     const [profiles, setProfiles] = useState<Profile[]>([]);
     const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
+    const [openExpenseId, setOpenExpenseId] = useState<string | null>(null);
     const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
     const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false);
     const [isBudgetEditorOpen, setIsBudgetEditorOpen] = useState(false);
@@ -370,6 +372,10 @@ const Expenses = () => {
         selectedBreakdownCategory,
     ]);
 
+    useEffect(() => {
+        setOpenExpenseId(null);
+    }, [visibleExpenses, selectedBreakdownExpenses, refreshing, viewMode]);
+
     const handleOpenCreate = () => {
         setSelectedExpense(null);
         setSelectedBreakdownCategory(null);
@@ -418,18 +424,31 @@ const Expenses = () => {
         }
     };
 
-    const handleDeleteExpense = async () => {
-        if (!selectedExpense) return;
+    const handleDeleteExpense = async (expense: Expense) => {
         try {
-            await deleteExpense(selectedExpense.id);
-            setSelectedExpense(null);
-            setIsExpenseModalOpen(false);
+            await deleteExpense(expense.id);
+            if (selectedExpense?.id === expense.id) {
+                setSelectedExpense(null);
+                setIsExpenseModalOpen(false);
+            }
         } catch (error: any) {
             Alert.alert(
                 "Delete failed",
                 error?.message ?? "Please try again later.",
             );
         }
+    };
+
+    const confirmDeleteExpense = (expense: Expense) => {
+        setOpenExpenseId(null);
+        Alert.alert("Delete expense?", "This expense will be removed.", [
+            { text: "Cancel", style: "cancel" },
+            {
+                text: "Delete",
+                style: "destructive",
+                onPress: () => void handleDeleteExpense(expense),
+            },
+        ]);
     };
 
     const handleAddCategory = async (name: string, color: string, icon: string) => {
@@ -489,18 +508,23 @@ const Expenses = () => {
     };
 
     const handleOpenExpenseDetails = (expense: Expense) => {
+        setOpenExpenseId(null);
         setSelectedExpense(expense);
         setSelectedBreakdownCategory(null);
         setIsExpenseModalOpen(true);
     };
 
-    const renderExpense = ({ item }: { item: Expense }) => (
-        <ExpenseRow
+    const renderExpense = (item: Expense) => (
+        <SwipeableExpenseRow
+            key={item.id}
             expense={item}
             category={categories.find((category) => category.id === item.category_id)}
             currentUserId={currentUserId}
             partnerProfile={partnerProfile}
             onPress={handleOpenExpenseDetails}
+            isOpen={openExpenseId === item.id}
+            setOpenExpenseId={setOpenExpenseId}
+            onDelete={confirmDeleteExpense}
         />
     );
 
@@ -527,18 +551,15 @@ const Expenses = () => {
                     setIsExpenseModalOpen(false);
                 }}
                 onSave={handleSaveExpense}
-                onDelete={selectedExpense ? handleDeleteExpense : undefined}
+                onDelete={selectedExpense ? () => confirmDeleteExpense(selectedExpense) : undefined}
             />
             <ExpenseCategoryExpensesModal
                 isOpen={!!selectedBreakdownCategory}
                 category={selectedBreakdownCategory}
                 expenses={selectedBreakdownExpenses}
-                categories={categories}
                 periodLabel={getExpensePeriodLabel(period, breakdownAnchorDate)}
-                currentUserId={currentUserId}
-                partnerProfile={partnerProfile}
                 onClose={() => setSelectedBreakdownCategory(null)}
-                onExpensePress={handleOpenExpenseDetails}
+                renderExpense={renderExpense}
             />
             <CategoryManagerModal
                 isOpen={isCategoryModalOpen}
@@ -644,7 +665,7 @@ const Expenses = () => {
                         <FlatList
                             data={visibleExpenses}
                             keyExtractor={(item) => item.id}
-                            renderItem={renderExpense}
+                            renderItem={({ item }) => renderExpense(item)}
                             contentContainerStyle={styles.listContent}
                             showsVerticalScrollIndicator={false}
                             refreshControl={

@@ -7,9 +7,9 @@ import {
     TouchableOpacity,
     View,
 } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import CustomText from "@/components/CustomText";
-import ExpenseRow from "@/components/expenses/ExpenseRow";
 import { Colors } from "@/constants/colors";
 import {
     DEFAULT_EXPENSE_CURRENCY,
@@ -17,30 +17,24 @@ import {
     type ExpenseBreakdownItem,
 } from "@/utils/expenses";
 
-import type { Expense, ExpenseCategory, Profile } from "@/api/endpoints/types";
+import type { Expense } from "@/api/endpoints/types";
 
 type ExpenseCategoryExpensesModalProps = {
     isOpen: boolean;
     category: ExpenseBreakdownItem | null;
     expenses: Expense[];
-    categories: ExpenseCategory[];
     periodLabel: string;
-    currentUserId: string | null;
-    partnerProfile: Profile | null;
     onClose: () => void;
-    onExpensePress: (expense: Expense) => void;
+    renderExpense: (expense: Expense) => React.ReactElement;
 };
 
 export default function ExpenseCategoryExpensesModal({
     isOpen,
     category,
     expenses,
-    categories,
     periodLabel,
-    currentUserId,
-    partnerProfile,
     onClose,
-    onExpensePress,
+    renderExpense,
 }: ExpenseCategoryExpensesModalProps) {
     return (
         <Modal
@@ -49,7 +43,7 @@ export default function ExpenseCategoryExpensesModal({
             transparent
             animationType="fade"
         >
-            <View style={styles.overlay}>
+            <GestureHandlerRootView style={styles.overlay}>
                 <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
                 <View style={styles.centered}>
                     <View style={styles.modal}>
@@ -86,10 +80,12 @@ export default function ExpenseCategoryExpensesModal({
                         </View>
 
                         <View style={styles.summaryRow}>
-                            <View>
+                            <View style={styles.summaryDetails}>
                                 <CustomText
                                     weight="medium"
                                     style={styles.summaryLabel}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
                                 >
                                     {periodLabel}
                                 </CustomText>
@@ -124,20 +120,11 @@ export default function ExpenseCategoryExpensesModal({
                             contentContainerStyle={styles.listContent}
                             showsVerticalScrollIndicator={false}
                         >
-                            {expenses.map((expense) => (
-                                <ExpenseRow
-                                    key={expense.id}
-                                    expense={expense}
-                                    category={categories.find((item) => item.id === expense.category_id)}
-                                    currentUserId={currentUserId}
-                                    partnerProfile={partnerProfile}
-                                    onPress={onExpensePress}
-                                />
-                            ))}
+                            {expenses.map(renderExpense)}
                         </ScrollView>
                     </View>
                 </View>
-            </View>
+            </GestureHandlerRootView>
         </Modal>
     );
 }
@@ -208,6 +195,9 @@ const styles = StyleSheet.create({
         justifyContent: "space-between",
         gap: 12,
         marginBottom: 14,
+    },
+    summaryDetails: {
+        flexShrink: 1,
     },
     summaryLabel: {
         color: Colors.gray,

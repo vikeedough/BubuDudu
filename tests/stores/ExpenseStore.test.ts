@@ -250,11 +250,22 @@ describe("stores/ExpenseStore", () => {
     expect(analytics.transactionCount).toBe(1);
   });
 
-  it("labels the current daily period as Today", () => {
-    expect(getExpensePeriodLabel("daily", new Date())).toBe("Today");
-    expect(
-      getExpensePeriodLabel("daily", new Date("2026-05-11T12:00:00.000Z")),
-    ).toBe("11 May 2026");
+  it("labels the entire current local day as Today", () => {
+    jest.useFakeTimers().setSystemTime(new Date(2026, 11, 14, 23, 59));
+    expect(getExpensePeriodLabel("daily", new Date(2026, 11, 14))).toBe("Today");
+  });
+
+  it.each([
+    [new Date(2026, 11, 13), "Sunday, 13 Dec 2026"],
+    [new Date(2026, 11, 12), "Saturday, 12 Dec 2026"],
+    [new Date(2026, 11, 11), "Friday, 11 Dec 2026"],
+    [new Date(2024, 1, 29, 23, 59), "Thursday, 29 Feb 2024"],
+    [new Date(2024, 2, 1), "Friday, 01 Mar 2024"],
+    [new Date(2026, 11, 31, 23, 59), "Thursday, 31 Dec 2026"],
+    [new Date(2027, 0, 1), "Friday, 01 Jan 2027"],
+  ])("formats %s using its local weekday and padded day", (date, label) => {
+    jest.useFakeTimers().setSystemTime(new Date(2026, 11, 14));
+    expect(getExpensePeriodLabel("daily", date)).toBe(label);
   });
 
   it("suggests previous titles created by the current user", () => {

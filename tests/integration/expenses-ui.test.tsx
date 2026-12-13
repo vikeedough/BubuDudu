@@ -1,7 +1,11 @@
+import "react-native-gesture-handler/jestSetup";
+
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import React from "react";
-import { Alert, Modal, StyleSheet } from "react-native";
+import { Alert, DeviceEventEmitter, Modal, StyleSheet } from "react-native";
+import { State, type PanGesture } from "react-native-gesture-handler";
+import { fireGestureHandler, getByGestureTestId } from "react-native-gesture-handler/jest-utils";
 import { PieChart } from "react-native-gifted-charts";
 
 import Expenses from "@/app/(tabs)/(expenses)/expenses";
@@ -15,11 +19,13 @@ import { buildExpenseAnalytics, getExpenseMonthStart } from "@/utils/expenses";
 
 import type { Expense, ExpenseBudget, ExpenseCategory } from "@/api/endpoints/types";
 
-jest.mock("react-native-gesture-handler", () => ({
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+jest.mock("react-native-worklets", () => require("react-native-worklets/src/mock"));
+jest.mock("react-native-reanimated", () => ({
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    ScrollView: require("react-native").ScrollView,
-    GestureDetector: ({ children }: { children: React.ReactNode }) => children,
-    Gesture: { Native: () => ({ simultaneousWithExternalGesture: jest.fn() }) },
+    ...require("react-native-reanimated/mock"),
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    useSharedValue: (value: unknown) => require("react").useRef({ value }).current,
 }));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 jest.mock("react-native-safe-area-context", () => require("react-native-safe-area-context/jest/mock").default);
@@ -53,6 +59,154 @@ function renderedText(node: unknown): string {
     if (node && typeof node === "object" && "children" in node) return renderedText(node.children);
     return "";
 }
+
+describe("expense card actions", () => {
+    const lunch = { ...expense, id: "lunch", title: "Lunch" };
+    const original = useExpenseStore.getState();
+    const deleteExpense = jest.fn();
+
+    beforeEach(() => {
+        jest.useFakeTimers({ now: new Date(expense.paid_at), doNotFake: ["setImmediate"] });
+        useExpenseStore.setState({
+            expenses: [expense, lunch], categories: [category], currentUserId: "member",
+            refreshAll: jest.fn().mockResolvedValue(undefined),
+            deleteExpense: deleteExpense.mockReset().mockResolvedValue(undefined),
+        });
+    });
+
+    afterEach(() => {
+        act(() => useExpenseStore.setState(original));
+    });
+
+    async function swipe(id: string, translationX: number, velocityX = 0) {
+        // Gesture Handler installs updated callbacks on the next tick.
+        await act(async () => {});
+        const movement = { translationX, velocityX };
+        await act(async () => fireGestureHandler<PanGesture>(getByGestureTestId(`expense-swipe-${id}`), [
+            { state: State.BEGAN },
+            { state: State.ACTIVE, ...movement },
+            { state: State.ACTIVE, ...movement },
+            { state: State.END, ...movement },
+        ]));
+    }
+
+    function beginTouch(id: string) {
+        // A new tap begins a possible pan but never reaches ACTIVE.
+        DeviceEventEmitter.emit("onGestureHandlerStateChange", {
+            handlerTag: getByGestureTestId(`expense-swipe-${id}`).handlerTag,
+            oldState: State.UNDETERMINED,
+            state: State.BEGAN,
+        });
+    }
+
+    it("reveals only one action, closes on a right swipe and never edits or deletes on a fling", async () => {
+        const alert = jest.spyOn(Alert, "alert");
+        const view = render(<Expenses />);
+        expect(view.queryByText("Delete")).toBeNull();
+        expect(getByGestureTestId(`expense-swipe-${expense.id}`).config).toMatchObject({
+            activeOffsetXStart: -12, activeOffsetXEnd: 12,
+            failOffsetYStart: -8, failOffsetYEnd: 8,
+        });
+        await swipe(expense.id, -20);
+        fireEvent.press(view.getByText("Dinner")); // stray release from the same drag
+        expect(view.queryByText("Delete")).toBeNull();
+        await swipe(expense.id, -400, -5000);
+        expect(view.getByLabelText("Delete Dinner")).toBeEnabled();
+        fireEvent.press(view.getByLabelText("Delete Dinner"));
+        await swipe(lunch.id, -70);
+        expect(view.queryByLabelText("Delete Dinner")).toBeNull();
+        expect(view.getByLabelText("Delete Lunch")).toBeEnabled();
+        await swipe(lunch.id, 80);
+        expect(view.queryByText("Delete")).toBeNull();
+        expect(view.UNSAFE_getByType(ExpenseModal).props.isOpen).toBe(false);
+        expect(alert).not.toHaveBeenCalled();
+        expect(deleteExpense).not.toHaveBeenCalled();
+    });
+
+    it("confirms only a separate Delete tap, supports cancellation and deletes the correct expense", async () => {
+        const alert = jest.spyOn(Alert, "alert");
+        const view = render(<Expenses />);
+        await swipe(lunch.id, -70);
+        beginTouch(lunch.id);
+        fireEvent.press(view.getByLabelText("Delete Lunch"));
+        expect(alert).toHaveBeenCalledWith("Delete expense?", "This expense will be removed.", [
+            { text: "Cancel", style: "cancel" },
+            { text: "Delete", style: "destructive", onPress: expect.any(Function) },
+        ]);
+        alert.mock.calls[0][2]?.[0].onPress?.();
+        expect(deleteExpense).not.toHaveBeenCalled();
+        expect(view.getByText("Lunch")).toBeTruthy();
+        expect(view.queryByText("Delete")).toBeNull();
+
+        await swipe(lunch.id, -70);
+        beginTouch(lunch.id);
+        fireEvent.press(view.getByLabelText("Delete Lunch"));
+        await act(async () => alert.mock.calls[1][2]?.[1].onPress?.());
+        expect(deleteExpense).toHaveBeenCalledTimes(1);
+        expect(deleteExpense).toHaveBeenCalledWith(lunch.id);
+        expect(view.UNSAFE_getByType(ExpenseModal).props.isOpen).toBe(false);
+    });
+
+    it("keeps tap-to-edit and the existing modal Delete workflow after a swipe", async () => {
+        const alert = jest.spyOn(Alert, "alert");
+        const view = render(<Expenses />);
+        await swipe(expense.id, -75);
+        await swipe(expense.id, 75);
+        beginTouch(expense.id);
+        fireEvent.press(view.getByText("Dinner"));
+        expect(view.getByPlaceholderText("What was it for?").props.value).toBe("Dinner");
+        fireEvent.press(view.getByText("Delete"));
+        expect(alert.mock.calls[0][0]).toBe("Delete expense?");
+        expect(deleteExpense).not.toHaveBeenCalled();
+        await act(async () => alert.mock.calls[0][2]?.[1].onPress?.());
+        expect(deleteExpense).toHaveBeenCalledWith(expense.id);
+        expect(view.UNSAFE_getByType(ExpenseModal).props.isOpen).toBe(false);
+    });
+
+    it("uses the same confirmation and failure alert for Breakdown cards", async () => {
+        deleteExpense.mockRejectedValueOnce(new Error("Write failed"));
+        const alert = jest.spyOn(Alert, "alert");
+        const view = render(<Expenses />);
+        fireEvent.press(view.getByText("Breakdown"));
+        fireEvent.press(view.getAllByText("Food").at(-1)!);
+        await swipe(expense.id, -70);
+        beginTouch(expense.id);
+        fireEvent.press(view.getByLabelText("Delete Dinner"));
+        await act(async () => alert.mock.calls[0][2]?.[1].onPress?.());
+        expect(deleteExpense).toHaveBeenCalledWith(expense.id);
+        expect(alert).toHaveBeenLastCalledWith("Delete failed", "Write failed");
+    });
+
+    it("clears open actions on refresh, reorder, removal, and date navigation", async () => {
+        const view = render(<Expenses />);
+        for (const expenses of [[{ ...expense }, lunch], [lunch, expense], [lunch]]) {
+            await swipe(expense.id, -70);
+            expect(view.getByLabelText("Delete Dinner")).toBeEnabled();
+            act(() => useExpenseStore.setState({ expenses }));
+            expect(view.queryByText("Delete")).toBeNull();
+        }
+        act(() => useExpenseStore.setState({ expenses: [lunch, expense] }));
+        expect(view.queryByText("Delete")).toBeNull();
+        await swipe(lunch.id, -70);
+        fireEvent.press(view.getByText("<"));
+        expect(view.queryByText("Lunch")).toBeNull();
+        fireEvent.press(view.getByText(">"));
+        expect(view.getByText("Today")).toBeTruthy();
+        expect(view.getByText("Lunch")).toBeTruthy();
+        expect(view.queryByText("Delete")).toBeNull();
+    });
+
+    it("keeps the weekday between the date arrows and returns to Today", () => {
+        jest.setSystemTime(new Date(2026, 11, 14, 12));
+        const view = render(<Expenses />);
+        fireEvent.press(view.getByText("<"));
+        const label = view.getByText("Sunday, 13 Dec 2026");
+        expect(label.props.numberOfLines).toBe(1);
+        expect(label.props.adjustsFontSizeToFit).toBe(true);
+        fireEvent.press(view.getByText(">"));
+        expect(view.getByText("Today")).toBeTruthy();
+    });
+});
 
 it("puts Amount before Title and applies only calculator results to an editable expense", async () => {
     const { view, onSave } = openExpense(expense);
