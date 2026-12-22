@@ -84,7 +84,7 @@ test("the SDK-generated provider imports the bridge and registers it in both con
     }
 });
 
-test.each(["prod", "dev"])("fresh and repeated %s projects keep host, bridge and extension Swift identities separate", variant => {
+test.each(["prod", "dev"])("fresh and repeated %s projects declare the widget executable and keep Swift modules separate", variant => {
     const output = execFileSync(process.execPath, ["scripts/validate-ios-calendar-widget.cjs", variant], {
         cwd: root, encoding: "utf8", stdio: "pipe",
     });

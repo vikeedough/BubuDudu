@@ -13,18 +13,66 @@ function provisioningFailure(output) {
     return /error:.*(?:provisioning profile.*(?:expired|is missing|doesn't include the currently selected device)|no profiles for .* were found|requires a provisioning profile)/i.test(output);
 }
 
-function inspectProduct(app, sdk, capture, log, recovery = false) {
-    const bundle = stat(path.join(app, "main.jsbundle"));
-    if (!path.isAbsolute(app) || path.basename(app) !== "BubuDudu.app" || !bundle?.isFile() || !bundle.size) {
-        throw Error("Could not verify the standalone Release bundle.");
+function hostFromSettings(build, capture) {
+    const settings = JSON.parse(capture("xcodebuild", [...build, "-showBuildSettings", "-json"]))
+        .find(item => item.target === identity.host)?.buildSettings;
+    if (settings?.PRODUCT_BUNDLE_IDENTIFIER !== identity.bundle || settings.DEVELOPMENT_TEAM !== identity.team ||
+        settings.PLATFORM_NAME !== "iphoneos" || settings.CONFIGURATION !== "Release" ||
+        settings.FULL_PRODUCT_NAME !== identity.host + ".app" || !path.isAbsolute(settings.TARGET_BUILD_DIR ?? "")) {
+        throw Error("Unexpected Apple team or Release host product.");
     }
-    const dates = {};
-    for (const [name, dir] of [["Application", app], ["Widget", path.join(app, "PlugIns", identity.widget + ".appex")]]) {
+    return path.join(settings.TARGET_BUILD_DIR, settings.FULL_PRODUCT_NAME);
+}
+
+function hostFromBuild(output, sdk, build, capture) {
+    // Keep incidental DerivedData paths (including the ".app" prefix of
+    // ".appex") out of Expo's estimate if its export lookup fails.
+    const productExports = output.match(/^[ \t]*export (?:CONFIGURATION_BUILD_DIR|UNLOCALIZED_RESOURCES_FOLDER_PATH)\\?=.*$/gm);
+    if (productExports) {
+        try {
+            const app = sdk.cli("run/ios/XcodeBuild").getAppBinaryPath(productExports.join("\n"));
+            if (path.isAbsolute(app) && path.basename(app) === identity.host + ".app" && stat(app)?.isDirectory()) return app;
+        } catch {
+            // Resolve the selected device's Release host from the workspace below.
+        }
+    }
+    return hostFromSettings(build, capture);
+}
+
+function checkPackaging(app, capture) {
+    const bundle = stat(path.join(app, "main.jsbundle"));
+    if (!bundle?.isFile() || !bundle.size) throw Error("Could not verify the standalone Release bundle.");
+    const products = [["Application", app, identity.host], ["Widget", path.join(app, "PlugIns", identity.widget + ".appex"), identity.widget]];
+    for (const [name, dir, executable] of products) {
         const info = path.join(dir, "Info.plist");
         const expected = identity.bundle + (dir === app ? "" : ".calendarwidget");
         if (!stat(info)?.isFile() || capture("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", info]) !== expected) {
             throw Error(name + " is missing or has the wrong bundle identifier.");
         }
+        let declared;
+        try {
+            declared = capture("plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", info]);
+        } catch {
+            throw Error(name + " Info.plist has a missing or unreadable CFBundleExecutable. Expected " + executable + ". Regenerate and rebuild iOS.");
+        }
+        if (declared !== executable) {
+            throw Error(name + " Info.plist must declare CFBundleExecutable as " + executable + ". Regenerate and rebuild iOS.");
+        }
+        const file = path.join(dir, executable);
+        const binary = stat(file);
+        if (!binary?.isFile() || !binary.size) throw Error(name + " executable " + executable + " is missing or empty. Rebuild iOS.");
+        try {
+            fs.accessSync(file, fs.constants.X_OK);
+        } catch {
+            throw Error(name + " binary " + executable + " lacks execute permission. Rebuild iOS.");
+        }
+    }
+    return products;
+}
+
+function inspectProduct(app, sdk, capture, log, recovery = false) {
+    const dates = {};
+    for (const [name, dir] of checkPackaging(app, capture)) {
         const embedded = path.join(dir, "embedded.mobileprovision");
         if (recovery && !stat(embedded)?.isFile()) throw Error(name + " provisioning profile is missing.");
         let profile;
@@ -84,22 +132,33 @@ function buildAndInstall({ run, capture, sdk, log, expo, build, logs }) {
     try {
         run(process.execPath, expo);
     } catch (original) {
-        const output = logs.map(file => fs.readFileSync(file, "utf8")).join("\n");
-        if (!provisioningFailure(output)) {
-            if (output.includes("** BUILD SUCCEEDED **")) log("Check that your iPhone is connected, unlocked and trusts this Mac.");
+        const stdout = fs.readFileSync(logs[0], "utf8");
+        const output = stdout + "\n" + fs.readFileSync(logs[1], "utf8");
+        // Expo prints device failures directly to Terminal. Even when its exit
+        // error lacks the device message, inspect a completed build read-only.
+        const built = output.includes("** BUILD SUCCEEDED **");
+        if (built) {
+            try {
+                checkPackaging(hostFromBuild(stdout, sdk, build, capture), capture);
+            } catch (error) {
+                log("Release product check failed. " + error.message);
+                throw Error(original.message + "\n" + error.message);
+            }
+        }
+        if (/MissingBundleExecutable/i.test(original.message + "\n" + output)) {
+            log("MissingBundleExecutable. Check CFBundleExecutable and the binaries in the host app and embedded widget. Rebuild from source.");
             throw original;
         }
+        if (built) {
+            log("The app and widget executable checks passed. Check that your iPhone is connected, unlocked and trusts this Mac.");
+            throw original;
+        }
+        if (!provisioningFailure(output)) throw original;
         log("Apple provisioning needs attention. Asking Xcode to refresh it once...");
         // Leave Expo's initial diagnostics in place. Never edit a signed .app.
         try {
             run("xcodebuild", [...build, "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration", "-quiet", "build"]);
-            const settings = JSON.parse(capture("xcodebuild", [...build, "-showBuildSettings", "-json"]))
-                .find(item => item.target === identity.host)?.buildSettings;
-            if (settings?.PRODUCT_BUNDLE_IDENTIFIER !== identity.bundle || settings.DEVELOPMENT_TEAM !== identity.team ||
-                settings.PLATFORM_NAME !== "iphoneos" || settings.CONFIGURATION !== "Release") {
-                throw Error("Unexpected Apple team or Release product.");
-            }
-            const app = path.join(settings.TARGET_BUILD_DIR, settings.FULL_PRODUCT_NAME);
+            const app = hostFromSettings(build, capture);
             const dates = inspectProduct(app, sdk, capture, log, true);
             log("Installing the refreshed application on the same iPhone...");
             run(process.execPath, [...expo, "--binary", app]);
@@ -108,7 +167,7 @@ function buildAndInstall({ run, capture, sdk, log, expo, build, logs }) {
             throw Error(original.message + "\nProvisioning retry stopped. Check the Apple account and both targets in Xcode.\n" + error.message);
         }
     }
-    const app = sdk.cli("run/ios/XcodeBuild").getAppBinaryPath(fs.readFileSync(logs[0], "utf8"));
+    const app = hostFromBuild(fs.readFileSync(logs[0], "utf8"), sdk, build, capture);
     return inspectProduct(app, sdk, capture, log);
 }
 

@@ -230,11 +230,14 @@ test.each(["app/ui.js", "app/home.tsx", "utils/store.ts", "assets/a.png", "asset
         expect(fs.readFileSync(path.join(project, name), "utf8")).toBe("changed");
         expect(readState(state).commit).toBe("b".repeat(40));
     });
-test("the widget Swift module correction refreshes iOS and Pods once without reinstalling npm packages", async () => {
+test.each([
+    ["Swift module", /PRODUCT_MODULE_NAME:\s*"BubuDuduCalendarWidgetExtension",/],
+    ["executable declaration", /CFBundleExecutable:\s*"\$\(EXECUTABLE_NAME\)",/],
+] as const)("the widget %s correction refreshes iOS and Pods once without reinstalling npm packages", async (_, setting) => {
     const { files, run } = fixture();
     const plugin = "plugins/with-calendar-widget.js";
     const current = fs.readFileSync(path.resolve(__dirname, "../..", plugin), "utf8");
-    files[plugin] = current.replace(/PRODUCT_MODULE_NAME:\s*"BubuDuduCalendarWidgetExtension",/, "");
+    files[plugin] = current.replace(setting, "");
     expect(files[plugin]).not.toBe(current);
     expect(await run()).toEqual(cold);
     const previous = readState(state);
@@ -551,20 +554,47 @@ test("fetches the exact main ref and fast-forwards only to its verified SHA", ()
 function product(app: string) {
     put(path.join(app, "main.jsbundle"));
     for (const dir of [app, path.join(app, "PlugIns/BubuDuduCalendarWidget.appex")]) {
-        put(path.join(dir, "Info.plist"), identity.bundle + (dir === app ? "" : ".calendarwidget"));
+        const executable = dir === app ? identity.host : identity.widget;
+        put(path.join(dir, "Info.plist"), JSON.stringify({
+            CFBundleIdentifier: identity.bundle + (dir === app ? "" : ".calendarwidget"),
+            CFBundleExecutable: executable,
+        }));
+        put(path.join(dir, executable));
+        fs.chmodSync(path.join(dir, executable), 0o700);
         put(path.join(dir, "embedded.mobileprovision"));
     }
 }
 function inspect(cmd: string, args: string[]) {
-    if (cmd === "plutil") return fs.readFileSync(args[args.length - 1], "utf8");
+    if (cmd === "plutil") {
+        const value = JSON.parse(fs.readFileSync(args[args.length - 1], "utf8"))[args[1]];
+        if (!value) throw Error("Missing plist key");
+        return value;
+    }
     return "";
+}
+function buildLog(app: string) {
+    return [
+        "ProcessInfoPlistFile /Users/test/Library/Developer/Xcode/DerivedData/BubuDudu-abc/Build/Products/Release-iphoneos/BubuDuduCalendarWidget.appex/Info.plist input",
+        "    export CONFIGURATION_BUILD_DIR\\=" + path.dirname(app),
+        "    export UNLOCALIZED_RESOURCES_FOLDER_PATH\\=BubuDudu.app",
+        "** BUILD SUCCEEDED **",
+    ].join("\n");
+}
+function buildSettings(app: string) {
+    return JSON.stringify([
+        { target: identity.widget, buildSettings: { FULL_PRODUCT_NAME: identity.widget + ".appex" } },
+        { target: identity.host, buildSettings: {
+            PRODUCT_BUNDLE_IDENTIFIER: identity.bundle, DEVELOPMENT_TEAM: identity.team, PLATFORM_NAME: "iphoneos",
+            CONFIGURATION: "Release", TARGET_BUILD_DIR: path.dirname(app), FULL_PRODUCT_NAME: path.basename(app),
+        } },
+    ]);
 }
 test.each([true, false])("installs a complete Release without a second prompt (forced %s)", async full => {
     const udid = "01234567-0123456789ABCDEF";
     const app = path.join(project, "Release products/BubuDudu.app");
     product(app);
     fs.mkdirSync(path.join(project, ".expo"));
-    const run = jest.fn();
+    const run = jest.fn(() => put(path.join(project, ".expo/xcodebuild.log"), buildLog(app)));
     const pick = jest.fn(async () => ({ udid, deviceType: "device", osType: "iOS" }));
     const sdk = { cli: () => ({ resolveDeviceAsync: pick, getAppBinaryPath: () => app }) };
     await release({ sdk, project, full, run, capture: inspect, log: jest.fn() });
@@ -575,6 +605,118 @@ test.each([true, false])("installs a complete Release without a second prompt (f
     ]);
     expect(pick).toHaveBeenCalledTimes(1);
 });
+function releaseFixture() {
+    const app = path.join(project, "Release products/BubuDudu.app");
+    const widget = path.join(app, "PlugIns", identity.widget + ".appex");
+    const file = path.join(project, ".expo/xcodebuild.log");
+    product(app);
+    fs.mkdirSync(path.dirname(file));
+    const run = jest.fn(() => put(file, buildLog(app)));
+    const pick = async () => ({ udid: "01234567-0123456789ABCDEF", deviceType: "device", osType: "iOS" });
+    const xcode = runtime(path.resolve(__dirname, "../..")).cli("run/ios/XcodeBuild");
+    const getAppBinaryPath = jest.fn((output: string) => xcode.getAppBinaryPath(output));
+    const sdk = { cli: () => ({ resolveDeviceAsync: pick, getAppBinaryPath }) };
+    const capture = jest.fn((cmd: string, args: string[]) => cmd === "xcodebuild" ? buildSettings(app) : inspect(cmd, args));
+    const log = jest.fn();
+    const attempt = () => release({ sdk, project, full: false, run, capture, log });
+    return { app, widget, file, run, log, capture, getAppBinaryPath, attempt };
+}
+
+test("Expo resolves the host before sanitisation, while its estimate on the saved log truncates .appex", async () => {
+    const { app, file, getAppBinaryPath, attempt, capture } = releaseFixture();
+    expect(getAppBinaryPath(buildLog(app))).toBe(app);
+    getAppBinaryPath.mockClear();
+    await attempt();
+    expect(getAppBinaryPath).toHaveReturnedWith(app);
+    expect(capture.mock.calls.some(([cmd]) => cmd === "xcodebuild")).toBe(false);
+    const saved = fs.readFileSync(file, "utf8");
+    expect(saved).not.toContain("export ");
+    expect(getAppBinaryPath(saved)).toMatch(/\/BubuDuduCalendarWidget\.app$/);
+});
+
+test.each(["missing exports", "widget estimate", "extension path"])("uses only the selected Release host settings for %s", async scenario => {
+    const { app, file, widget, run, getAppBinaryPath, capture, attempt } = releaseFixture();
+    if (scenario === "missing exports") run.mockImplementation(() => put(file, "** BUILD SUCCEEDED **"));
+    else getAppBinaryPath.mockReturnValue(scenario === "extension path" ? widget : path.join(path.dirname(app), identity.widget + ".app"));
+    await attempt();
+    expect(capture).toHaveBeenCalledWith("xcodebuild", expect.arrayContaining([
+        "-scheme", identity.host, "-configuration", "Release", "id=01234567-0123456789ABCDEF", "-showBuildSettings", "-json",
+    ]));
+    expect(run).toHaveBeenCalledTimes(1);
+});
+
+test("an extension reported as the host product is rejected even with a valid app nearby", async () => {
+    const { widget, getAppBinaryPath, capture, attempt } = releaseFixture();
+    getAppBinaryPath.mockReturnValue(widget);
+    capture.mockReturnValueOnce(buildSettings(widget));
+    await expect(attempt()).rejects.toThrow(/Release host product/);
+});
+
+test("a stale app mentioned in a log with incomplete exports cannot supply the host path", async () => {
+    const { app, file, run, capture, attempt } = releaseFixture();
+    const incomplete = buildLog(app).replace("BubuDuduCalendarWidget.appex", "BubuDudu.app")
+        .split("\n").filter(line => !line.includes("UNLOCALIZED_RESOURCES_FOLDER_PATH")).join("\n");
+    run.mockImplementation(() => put(file, incomplete));
+    await attempt();
+    expect(capture).toHaveBeenCalledWith("xcodebuild", expect.arrayContaining(["-showBuildSettings"]));
+});
+
+test.each(["Application", "Widget"])("%s must declare its executable and contain a real binary", async name => {
+    const { app, widget, attempt } = releaseFixture();
+    const dir = name === "Widget" ? widget : app;
+    const info = path.join(dir, "Info.plist");
+    const original = fs.readFileSync(info, "utf8");
+    const { CFBundleIdentifier, CFBundleExecutable } = JSON.parse(original);
+    put(info, JSON.stringify({ CFBundleIdentifier }));
+    await expect(attempt()).rejects.toThrow(new RegExp(name + ".*CFBundleExecutable"));
+    put(info, JSON.stringify({ CFBundleIdentifier, CFBundleExecutable: "BubuDuduCalendarWidgetExtension" }));
+    await expect(attempt()).rejects.toThrow(new RegExp(name + ".*CFBundleExecutable"));
+    put(info, original);
+    const binary = path.join(dir, CFBundleExecutable);
+    fs.unlinkSync(binary);
+    await expect(attempt()).rejects.toThrow(new RegExp(name + " executable.*missing"));
+    put(binary, "");
+    await expect(attempt()).rejects.toThrow(new RegExp(name + " executable.*empty"));
+});
+
+test("a failed device install after a successful build diagnoses missing widget metadata without editing the product", async () => {
+    const { app, widget, file, run, log, attempt } = releaseFixture();
+    const info = path.join(widget, "Info.plist");
+    const broken = JSON.stringify({ CFBundleIdentifier: identity.bundle + ".calendarwidget" });
+    put(info, broken);
+    run.mockImplementation(() => {
+        put(file, buildLog(app));
+        // Expo writes the device error to the terminal, outside the Xcode log.
+        throw Error("Command failed: expo run:ios");
+    });
+    await expect(attempt()).rejects.toThrow(/Command failed.*\nWidget.*CFBundleExecutable.*BubuDuduCalendarWidget/);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Widget Info.plist"));
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("connected, unlocked and trusts"));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(info, "utf8")).toBe(broken);
+    expect(fs.readFileSync(file, "utf8")).not.toContain("export ");
+});
+
+test("an explicit MissingBundleExecutable error gives packaging guidance even without a completed build log", async () => {
+    const { run, log, attempt, capture } = releaseFixture();
+    run.mockImplementation(() => { throw Error("CommandError: MissingBundleExecutable"); });
+    await expect(attempt()).rejects.toThrow("MissingBundleExecutable");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("CFBundleExecutable"));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(capture).not.toHaveBeenCalled();
+});
+
+test("a device error still gives connection guidance if both executable checks pass", async () => {
+    const { app, file, run, log, attempt } = releaseFixture();
+    run.mockImplementation(() => {
+        put(file, buildLog(app));
+        throw Error("Command failed: expo run:ios");
+    });
+    await expect(attempt()).rejects.toThrow("Command failed");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("connected, unlocked and trusts"));
+    expect(run).toHaveBeenCalledTimes(1);
+});
+
 test("a previous signing log cannot cause a retry after an unrelated failure", async () => {
     put(path.join(project, ".expo/xcodebuild.log"), "error: Provisioning profile expired");
     const sdk = { cli: () => ({ resolveDeviceAsync: async () => ({
@@ -590,7 +732,7 @@ test.each(["device locked", "disconnected", "SwiftCompile failed", "Metro Syntax
     "warning: pass -allowProvisioningUpdates", "error: No accounts. Pass -allowProvisioningUpdates", "error: Provisioning profile lacks entitlement"])(
     "does not rebuild for %s", message => expect(provisioningFailure(message)).toBe(false));
 
-test.each(["valid", "expired host", "expired widget", "missing profile", "wrong widget", "wrong team"])(
+test.each(["valid", "expired host", "expired widget", "missing profile", "wrong widget", "wrong team", "missing widget binary"])(
     "provisioning recovery reuses the selected phone and checks both targets (%s)", async scenario => {
     const udid = "01234567-0123456789ABCDEF";
     const pick = jest.fn(async () => ({ udid, deviceType: "device", osType: "iOS" }));
@@ -601,7 +743,8 @@ test.each(["valid", "expired host", "expired widget", "missing profile", "wrong 
     const app = path.join(project, "Release products/BubuDudu.app");
     product(app);
     const widget = path.join(app, "PlugIns/BubuDuduCalendarWidget.appex");
-    if (scenario === "wrong widget") put(path.join(widget, "Info.plist"), "other");
+    if (scenario === "wrong widget") put(path.join(widget, "Info.plist"), '{"CFBundleIdentifier":"other"}');
+    if (scenario === "missing widget binary") fs.unlinkSync(path.join(widget, identity.widget));
     if (scenario === "missing profile") fs.unlinkSync(path.join(widget, "embedded.mobileprovision"));
     fs.mkdirSync(path.join(project, ".expo"));
     const run = jest.fn((_cmd: string, _args: string[]) => {});
@@ -612,10 +755,7 @@ test.each(["valid", "expired host", "expired widget", "missing profile", "wrong 
     const capture = jest.fn((cmd: string, args: string[]) => {
         if (cmd === "security") return args[args.length - 1];
         if (cmd !== "xcodebuild") return inspect(cmd, args);
-        return JSON.stringify([{ target: "BubuDudu", buildSettings: {
-        PRODUCT_BUNDLE_IDENTIFIER: identity.bundle, DEVELOPMENT_TEAM: identity.team, PLATFORM_NAME: "iphoneos",
-        CONFIGURATION: "Release", TARGET_BUILD_DIR: path.dirname(app), FULL_PRODUCT_NAME: path.basename(app),
-        } }]);
+        return buildSettings(app);
     });
     const attempt = release({ sdk, project, run, capture, full: false, log: jest.fn() });
     if (scenario !== "valid") {

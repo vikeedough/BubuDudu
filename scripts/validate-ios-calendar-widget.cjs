@@ -98,6 +98,12 @@ async function validateVariant(root, templateDirectory, variant) {
         const directory = path.join(root, "ios/BubuDuduCalendarWidget");
         const info = plist.parse(fs.readFileSync(path.join(directory, "BubuDuduCalendarWidget-Info.plist"), "utf8"));
         const entitlements = plist.parse(fs.readFileSync(path.join(directory, "BubuDuduCalendarWidget.entitlements"), "utf8"));
+        assert.equal(info.CFBundleExecutable, "$(EXECUTABLE_NAME)", `${variant} pass ${pass}: widget Info.plist must declare CFBundleExecutable as $(EXECUTABLE_NAME)`);
+        assert.equal(info.CFBundleName, "$(PRODUCT_NAME)");
+        assert.equal(info.CFBundleIdentifier, "$(PRODUCT_BUNDLE_IDENTIFIER)");
+        assert.equal(info.CFBundlePackageType, "XPC!");
+        assert.equal(info.CFBundleShortVersionString, exp.version);
+        assert.equal(info.CFBundleVersion, "$(CURRENT_PROJECT_VERSION)");
         assert.equal(info.NSExtension.NSExtensionPointIdentifier, "com.apple.widgetkit-extension");
         assert.equal(info.CalendarWidgetAppGroup, group);
         assert.equal(info.CalendarWidgetURL, `${exp.scheme}://calendar-widget`);

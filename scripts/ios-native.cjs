@@ -93,6 +93,11 @@ function validateProject(project, sdk, fresh = false) {
         for (const { buildSettings: settings } of configs) {
             requireIdentity(unquote(settings.PRODUCT_BUNDLE_IDENTIFIER) === (id === widgetId ? bundle + ".calendarwidget" : bundle));
             requireIdentity(unquote(settings.INFOPLIST_FILE) === infoPath);
+            if (id === widgetId) {
+                check(unquote(settings.PRODUCT_NAME) === widget &&
+                    unquote(settings.PRODUCT_MODULE_NAME) === "BubuDuduCalendarWidgetExtension",
+                    "Check the widget product name and its separate Swift module name.");
+            }
             const assigned = unquote(settings.DEVELOPMENT_TEAM);
             const style = unquote(settings.CODE_SIGN_STYLE);
             requireIdentity((!assigned || assigned === team) && (!style || style === "Automatic") &&
@@ -102,6 +107,8 @@ function validateProject(project, sdk, fresh = false) {
         }
         const entitlements = sdk.plist(text(name + "/" + name + ".entitlements"));
         const info = sdk.plist(text(infoPath));
+        check(info.CFBundleExecutable === "$(EXECUTABLE_NAME)",
+            name + " Info.plist must set CFBundleExecutable to $(EXECUTABLE_NAME). Regenerate the iOS project.");
         requireIdentity(info.CFBundleIdentifier === "$(PRODUCT_BUNDLE_IDENTIFIER)" &&
             entitlements[groups]?.length === 1 && entitlements[groups][0] === group &&
             info.CalendarWidgetAppGroup === group && info.CalendarWidgetURL === "bubududu://calendar-widget");

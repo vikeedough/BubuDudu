@@ -349,6 +349,7 @@ The host's generated `ExpoModulesProvider.swift` imports the Swift bridge and re
 | CocoaPods specification and bridge Swift import | `BubuDuduCalendarWidget` provides the public Swift class `CalendarWidgetModule` |
 | Expo runtime module | `Name("BubuDuduCalendarWidget")` matches the JavaScript native module lookup |
 | WidgetKit target and `PRODUCT_NAME` | `BubuDuduCalendarWidget` builds the embedded `BubuDuduCalendarWidget.appex` |
+| WidgetKit `CFBundleExecutable` | The plugin writes `$(EXECUTABLE_NAME)` in the extension plist. Xcode expands it to the binary name `BubuDuduCalendarWidget` in both app variants. |
 | Extension Swift module | `BubuDuduCalendarWidgetExtension` keeps the extension's compiled declarations separate |
 | WidgetKit kind | `BubuDuduCalendar` identifies the timeline that the host reloads |
 

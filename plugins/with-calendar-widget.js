@@ -108,6 +108,7 @@ module.exports = function withCalendarWidget(config) {
         FONTS.forEach((font) => fs.copyFileSync(path.join(root, "assets/fonts", font), path.join(folder, font)));
         fs.writeFileSync(path.join(folder, `${TARGET}-Info.plist`), plist.default.build({
             CFBundleDisplayName: "BubuDudu Calendar", CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)", CFBundleName: "$(PRODUCT_NAME)",
+            CFBundleExecutable: "$(EXECUTABLE_NAME)",
             CFBundlePackageType: "XPC!", CFBundleShortVersionString: config.version, CFBundleVersion: "$(CURRENT_PROJECT_VERSION)",
             NSExtension: { NSExtensionPointIdentifier: "com.apple.widgetkit-extension" },
             CalendarWidgetAppGroup: group, CalendarWidgetURL: `${scheme}://calendar-widget`, UIAppFonts: FONTS,
