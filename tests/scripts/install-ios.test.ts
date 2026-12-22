@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { install, readState } from "../../scripts/install-ios.cjs";
+import { install, processTools, readState } from "../../scripts/install-ios.cjs";
 import { acquire, bootstrapVersion, synchronise, workspace } from "../../scripts/ios-launch.cjs";
 import { validateConfig, identity, podsHealthy, IdentityError, runtime } from "../../scripts/ios-native.cjs";
 import { release, provisioningFailure } from "../../scripts/ios-release.cjs";
@@ -96,6 +96,58 @@ function fixture(installDependencies?: () => void) {
 
 const cold = ["npm", "generate", "pod", "release"];
 const generate = ["generate", "pod", "release"];
+
+test.each([undefined, "", "0", "false", "true", "1"])(
+    "production tools force numeric Hermes with inherited USE_HERMES=%p", inherited => {
+        const env: NodeJS.ProcessEnv = { ...process.env, USE_THIRD_PARTY_JSC: "1", RCT_NEW_ARCH_ENABLED: "0", APP_VARIANT: "dev" };
+        if (inherited === undefined) delete env.USE_HERMES;
+        else env.USE_HERMES = inherited;
+        const shell = jest.replaceProperty(process, "env", env);
+        try {
+            const tools = processTools(project);
+            expect(tools.env).toMatchObject({
+                USE_HERMES: "1", RCT_NEW_ARCH_ENABLED: "1", APP_VARIANT: "prod", NODE_ENV: "production", BABEL_ENV: "production",
+            });
+            expect(tools.env).not.toHaveProperty("USE_THIRD_PARTY_JSC");
+            expect(process.env.USE_HERMES).toBe(inherited);
+        } finally {
+            shell.restore();
+        }
+    });
+
+test("changing the Hermes flag refreshes native inputs and Pods once without invalidating npm", async () => {
+    const { io, run } = fixture();
+    const production = processTools(project).env;
+    io.env = { ...production, USE_HERMES: "true" };
+    await run();
+    const previous = readState(state);
+    io.env = production;
+    expect(await run()).toEqual(generate);
+    expect(readState(state).nativeHash).not.toBe(previous.nativeHash);
+    expect(readState(state).dependencyHash).toBe(previous.dependencyHash);
+    expect(await run()).toEqual(["release"]);
+});
+
+test("a failed first pod install is retried with Hermes and only a successful run is cached", async () => {
+    const { io, run } = fixture();
+    const original = io.run.getMockImplementation()!;
+    io.env.USE_HERMES = "true";
+    io.run.mockImplementation((cmd, args) => {
+        if (cmd === "pod") throw Error("Unable to find a specification for React-jsc");
+        original(cmd, args);
+    });
+    await expect(run()).rejects.toThrow("React-jsc");
+    const marker = path.join(root, "pods.incomplete");
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(readState(state)).toBeNull();
+    expect(io.release).not.toHaveBeenCalled();
+    io.run.mockImplementation(original);
+    io.env = processTools(project).env;
+    expect(io.env.USE_HERMES).toBe("1");
+    expect(await run()).toEqual(cold);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(await run()).toEqual(["release"]);
+});
 
 test("the installed Expo CLI exposes the installer APIs and accepts a primed pod cache", async () => {
     const sdk = runtime(path.resolve(__dirname, "../.."));

@@ -21,9 +21,11 @@ function processTools(project) {
     const env = { ...process.env, APP_VARIANT: "prod", NODE_ENV: "production", BABEL_ENV: "production" };
     // Never let a development shell disable Release embedding or change the engine.
     for (const key of ["SKIP_BUNDLING", "ENTRY_FILE", "BUNDLE_COMMAND", "CLI_PATH", "EXTRA_PACKAGER_ARGS",
-        "EXPO_NO_DOTENV", "EXPO_NO_CLIENT_ENV_VARS", "CI", "EXPO_DEBUG", "XCODE_XCCONFIG_FILE", "PROJECT_ROOT"]) delete env[key];
+        "EXPO_NO_DOTENV", "EXPO_NO_CLIENT_ENV_VARS", "CI", "EXPO_DEBUG", "XCODE_XCCONFIG_FILE", "PROJECT_ROOT",
+        "USE_THIRD_PARTY_JSC"]) delete env[key];
     env.RCT_NEW_ARCH_ENABLED = "1";
-    env.USE_HERMES = "true";
+    // ExpoModulesCore 3.0.29 selects React-jsc for "true". Its podspec expects "1".
+    env.USE_HERMES = "1";
     const run = (cmd, args, cwd = project) => {
         const options = args.includes("prebuild") ? { ...env, EXPO_NO_GIT_STATUS: "1" } : env;
         execFileSync(cmd, args, { cwd, env: options, stdio: "inherit" });
