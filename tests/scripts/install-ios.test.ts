@@ -41,7 +41,7 @@ afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(installDependencies?: () => void) {
     const files: Record<string, string> = {
         "package.json": "{}", "package-lock.json": "{}", "app.config.js": "config",
         "app/home.tsx": "initial", "ios/stale": "old project", "android/stale": "old project",
@@ -68,7 +68,8 @@ function fixture() {
             if (cmd === "npm") {
                 expect(args).toEqual(["ci", "--include=dev"]);
                 calls.push("npm");
-                put(deps);
+                if (installDependencies) installDependencies();
+                else put(deps);
             } else if (cmd === "pod") {
                 expect(args).toEqual(["install"]);
                 calls.push("pod");
@@ -79,17 +80,18 @@ function fixture() {
                 put(native);
             }
         }),
-        dependenciesHealthy: () => fs.existsSync(deps),
+        dependenciesHealthy: installDependencies ? dependenciesHealthy : () => fs.existsSync(deps),
         podsHealthy: () => fs.existsSync(pods),
         validateProject: jest.fn(() => hash(fs.readFileSync(native, "utf8"))),
         release: jest.fn(async () => { calls.push("release"); return {}; }),
     };
+    const log = jest.fn();
     const run = async (full = false, sha = commit) => {
         calls.length = 0;
-        await install({ git, root, repo, commit: sha, full, log: jest.fn(), timed: (_: string, task: () => unknown) => task() }, io);
+        await install({ git, root, repo, commit: sha, full, log, timed: (_: string, task: () => unknown) => task() }, io);
         return [...calls];
     };
-    return { io, files, run, deps, pods, native };
+    return { io, files, run, deps, pods, native, log };
 }
 
 const cold = ["npm", "generate", "pod", "release"];
@@ -352,21 +354,101 @@ test("lock rejects a concurrent run and reclaims a dead PID", () => {
     const kill = jest.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(Error(), { code: "ESRCH" }); });
     try { acquire(root)(); } finally { kill.mockRestore(); }
 });
-test("validates installed package versions and missing files", () => {
-    const lock = JSON.stringify({ packages: { "node_modules/example": { version: "1" } } });
-    put(path.join(project, "package-lock.json"), lock);
-    put(path.join(project, "node_modules/.package-lock.json"), lock);
+function essentialFiles() {
     for (const file of ["expo/bin/cli", "expo/node_modules/@expo/cli/build/src/run/ios/runIosAsync.js",
         "react-native/scripts/react-native-xcode.sh", "expo-modules-autolinking/bin/expo-modules-autolinking.js", ".bin/expo"]) {
         put(path.join(project, "node_modules", file));
     }
-    const manifest = path.join(project, "node_modules/example/package.json");
+}
+
+function packageFixture(optional: boolean, hiddenVersion: string | null = "1") {
+    const name = "node_modules/example";
+    put(path.join(project, "package-lock.json"), JSON.stringify({ packages: { [name]: { version: "1", optional } } }));
+    put(path.join(project, "node_modules/.package-lock.json"), JSON.stringify({
+        packages: hiddenVersion === null ? {} : { [name]: { version: hiddenVersion } },
+    }));
+    essentialFiles();
+    return path.join(project, name, "package.json");
+}
+
+test.each(["1", null])("an absent optional package is valid with hidden lockfile version %s", hidden => {
+    packageFixture(true, hidden);
+    expect(dependenciesHealthy(project)).toBe(true);
+});
+test.each([true, false])("installed packages must match the locked version (optional %s)", optional => {
+    const manifest = packageFixture(optional);
     put(manifest, '{"version":"1"}');
     expect(dependenciesHealthy(project)).toBe(true);
     put(manifest, '{"version":"2"}');
     expect(dependenciesHealthy(project)).toBe(false);
-    fs.unlinkSync(manifest);
+});
+test.each([null, "2"])("a present optional package requires matching hidden metadata (%s)", hidden => {
+    put(packageFixture(true, hidden), '{"version":"1"}');
+    const report = jest.fn();
+    expect(dependenciesHealthy(project, report)).toBe(false);
+    expect(report).toHaveBeenCalledWith(expect.stringMatching(/node_modules\/example.*node_modules\/\.package-lock\.json/));
+});
+test("an existing optional directory needs a readable, valid package.json", () => {
+    const manifest = packageFixture(true);
+    const report = jest.fn();
+    fs.mkdirSync(path.dirname(manifest));
+    expect(dependenciesHealthy(project, report)).toBe(false);
+    expect(report).toHaveBeenLastCalledWith(expect.stringContaining("Missing node_modules/example/package.json"));
+    put(manifest, "{broken");
+    expect(dependenciesHealthy(project, report)).toBe(false);
+    expect(report).toHaveBeenLastCalledWith(expect.stringContaining("node_modules/example/package.json is unreadable"));
+});
+test("a missing required package fails even when both lockfiles agree", () => {
+    packageFixture(false);
     expect(dependenciesHealthy(project)).toBe(false);
+});
+test("optional lockfile entries cannot bypass path validation", () => {
+    put(path.join(project, "package-lock.json"), JSON.stringify({ packages: {
+        "node_modules/../outside": { version: "1", optional: true },
+    } }));
+    put(path.join(project, "node_modules/.package-lock.json"), '{"packages":{}}');
+    expect(() => dependenciesHealthy(project)).toThrow("Unsafe installation path");
+});
+test.each(["expo/bin/cli", "react-native/scripts/react-native-xcode.sh"])("reports a missing essential file %s", file => {
+    put(packageFixture(false), '{"version":"1"}');
+    fs.unlinkSync(path.join(project, "node_modules", file));
+    const report = jest.fn();
+    expect(dependenciesHealthy(project, report)).toBe(false);
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("Missing node_modules/" + file));
+});
+test("failed validation after npm ci logs the package and versions and leaves the repair marker", async () => {
+    const lock = JSON.stringify({ packages: { "node_modules/example": { version: "1" } } });
+    const { files, run, log } = fixture(() => {
+        put(path.join(project, "node_modules/.package-lock.json"), lock);
+        put(path.join(project, "node_modules/example/package.json"), '{"version":"2"}');
+    });
+    files["package-lock.json"] = lock;
+    await expect(run()).rejects.toThrow("Dependency validation failed after npm ci");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("node_modules/example has version 2, expected 1"));
+    expect(fs.existsSync(path.join(root, "dependencies.incomplete"))).toBe(true);
+    expect(readState(state)).toBeNull();
+});
+test("Apple Silicon npm ci accepts omitted optional binaries and the next installation reuses dependencies", async () => {
+    const packages = {
+        "node_modules/lightningcss": { version: "1.30.2" },
+        "node_modules/lightningcss-darwin-arm64": { version: "1.30.2", optional: true, os: ["darwin"], cpu: ["arm64"] },
+        "node_modules/lightningcss-linux-x64-gnu": { version: "1.30.2", optional: true, os: ["linux"], cpu: ["x64"] },
+        "node_modules/@supabase/cli-darwin-arm64": { version: "2.119.0", optional: true, os: ["darwin"], cpu: ["arm64"] },
+        "node_modules/@supabase/cli-darwin-x64": { version: "2.119.0", optional: true, os: ["darwin"], cpu: ["x64"] },
+        "node_modules/@emnapi/core": { version: "1.7.1", optional: true },
+    };
+    const lock = JSON.stringify({ lockfileVersion: 3, packages });
+    const { files, run } = fixture(() => {
+        put(path.join(project, "node_modules/.package-lock.json"), lock);
+        essentialFiles();
+        for (const name of ["lightningcss", "lightningcss-darwin-arm64", "@supabase/cli-darwin-arm64"] as const) {
+            const entry = packages[`node_modules/${name}` as const];
+            put(path.join(project, "node_modules", name, "package.json"), JSON.stringify({ name, version: entry.version }));
+        }
+    });
+    files["package-lock.json"] = lock;
+    expect(await run()).toEqual(cold);
+    expect(await run()).toEqual(["release"]);
 });
 test("Pods require matching manifests, workspace and native bridge", () => {
     const ios = path.join(project, "ios");

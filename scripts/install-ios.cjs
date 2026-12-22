@@ -59,14 +59,14 @@ async function prepare(context, io) {
     const tools = await timed("Tool checks", () => io.versions());
     const dependencyHash = dependencyInputs(files, tools);
     const npm = await timed("Dependency preparation", async () => {
-        if (!full && !stat(marker("dependencies")) && previous?.dependencyHash === dependencyHash && io.dependenciesHealthy(project)) {
+        if (!full && !stat(marker("dependencies")) && previous?.dependencyHash === dependencyHash && io.dependenciesHealthy(project, log)) {
             log("Dependencies are up to date.");
             return false;
         }
         log("Installing the locked dependencies...");
         await change("dependencies", () => {
             io.run("npm", ["ci", "--include=dev"]);
-            if (!io.dependenciesHealthy(project)) throw Error("The installed dependencies do not match package-lock.json.");
+            if (!io.dependenciesHealthy(project, log)) throw Error("Dependency validation failed after npm ci. See the diagnostic above or in latest.log.");
         });
         return true;
     });

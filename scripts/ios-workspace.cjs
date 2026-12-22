@@ -132,19 +132,38 @@ function nativeInputs(files, config, env, dependencyHash) {
     return hash([dependencyHash, native, config, options]);
 }
 
-function dependenciesHealthy(project) {
+function dependenciesHealthy(project, report) {
+    const invalid = reason => {
+        report?.("Dependency check failed: " + reason);
+        return false;
+    };
     const lock = json(path.join(project, "package-lock.json"));
     const installed = json(path.join(project, "node_modules/.package-lock.json"));
-    if (!installed?.packages || !lock?.packages) return false;
+    if (!lock?.packages) return invalid("Missing or invalid package-lock.json.");
+    if (!installed?.packages) return invalid("Missing or invalid node_modules/.package-lock.json.");
     for (const [name, pkg] of Object.entries(lock.packages)) {
         if (!name.startsWith("node_modules/")) continue;
-        if (pkg.optional && !installed.packages[name]) continue;
-        const actual = json(checkedPath(project, name + "/package.json"));
-        if (!actual || actual.version !== pkg.version || installed.packages[name]?.version !== pkg.version) return false;
+        const directory = checkedPath(project, name);
+        // npm's hidden lockfile can list optional binaries it omitted on this machine.
+        if (pkg.optional === true && !stat(directory)) continue;
+        const manifest = path.join(directory, "package.json");
+        const actual = json(manifest);
+        if (typeof actual?.version !== "string") {
+            if (!stat(manifest)) return invalid(`Missing ${name}/package.json.`);
+            return invalid(`${name}/package.json is unreadable or has no valid version.`);
+        }
+        if (actual.version !== pkg.version) return invalid(`${name} has version ${actual.version}, expected ${pkg.version}.`);
+        const recorded = installed.packages[name]?.version;
+        if (!recorded) return invalid(`${name} has no version entry in node_modules/.package-lock.json.`);
+        if (recorded !== pkg.version) return invalid(`${name} has version ${recorded} in node_modules/.package-lock.json, expected ${pkg.version}.`);
     }
-    return ["expo/bin/cli", "expo/node_modules/@expo/cli/build/src/run/ios/runIosAsync.js",
+    const essential = ["expo/bin/cli", "expo/node_modules/@expo/cli/build/src/run/ios/runIosAsync.js",
         "react-native/scripts/react-native-xcode.sh", "expo-modules-autolinking/bin/expo-modules-autolinking.js",
-        ".bin/expo"].every(name => fs.existsSync(path.join(project, "node_modules", name)));
+        ".bin/expo"];
+    for (const name of essential) {
+        if (!fs.existsSync(path.join(project, "node_modules", name))) return invalid("Missing node_modules/" + name);
+    }
+    return true;
 }
 
 module.exports = { sources, mirror, dependencyInputs, nativeInputs, dependenciesHealthy, atomic, json, hash, digest, stat };
