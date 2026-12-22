@@ -1,56 +1,86 @@
-// Windows cannot run Xcode/Expo's iOS CLI prebuild. This runs the same Expo
-// config mod compiler on an isolated copy and validates the extension graph.
-// It is also useful on macOS/Linux; it never changes the real ios directory.
-/* global __dirname */
+// Use Expo's bundled template and config compiler without installing Pods or
+// touching the checkout's native projects. This does not compile Swift.
+/* global __dirname, __filename */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const cp = require("node:child_process");
 
-const { getPrebuildConfigAsync } = require("@expo/prebuild-config");
-const { compileModsAsync } = require("expo/config-plugins");
 const plist = require("@expo/plist").default;
 const xcode = require("xcode");
+const { runtime, validateProject } = require("./ios-native.cjs");
 
-async function validate() {
-    const projectRoot = path.resolve(__dirname, "..");
-    const root = path.join(projectRoot, ".expo", "calendar-widget-ios-check");
-    fs.mkdirSync(root, { recursive: true });
-    for (const entry of ["app.config.js", "app.json", "package.json", "eas.json", "constants", "plugins", "widgets", "assets", "modules"]) {
-        fs.cpSync(path.join(projectRoot, entry), path.join(root, entry), { recursive: true, filter: (source) => !source.includes(`${path.sep}build${path.sep}`) && !source.endsWith(`${path.sep}build`) });
-    }
-    if (!fs.existsSync(path.join(root, "node_modules"))) fs.symlinkSync(path.join(projectRoot, "node_modules"), path.join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
-    const files = cp.execFileSync("git", ["ls-files", "ios"], { cwd: projectRoot, encoding: "utf8" }).trim().split(/\r?\n/);
-    for (const file of files) {
-        const destination = path.join(root, file);
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        fs.copyFileSync(path.join(projectRoot, file), destination);
-    }
-    // Validate both identifiers. Reapplying each variant must not add targets,
-    // build phases, embed entries, resource references or signing records.
-    for (const variant of ["prod", "dev"]) {
-        process.env.APP_VARIANT = variant;
-        let exp;
-        for (let pass = 0; pass < 2; pass++) {
-            ({ exp } = await getPrebuildConfigAsync(root, { platforms: ["ios"] }));
-            await compileModsAsync(exp, { projectRoot: root, platforms: ["ios"], assertMissingModProviders: false });
-        }
-        const bundle = exp.ios.bundleIdentifier;
+const widget = "BubuDuduCalendarWidget";
+const extensionModule = "BubuDuduCalendarWidgetExtension";
+const unquote = value => String(value ?? "").replaceAll('"', "");
+
+function configurations(project, target) {
+    const refs = project.pbxXCConfigurationList()[target.buildConfigurationList].buildConfigurations;
+    const configs = refs.map(ref => project.pbxXCBuildConfigurationSection()[ref.value]);
+    assert.deepEqual(configs.map(config => config.name).sort(), ["Debug", "Release"]);
+    return configs;
+}
+
+// Both product names are valid Swift identifiers, so Xcode's default module
+// name is the product name unless the project or target overrides it.
+function swiftModule(settings) {
+    return unquote(settings.SWIFT_MODULE_NAME ?? settings.PRODUCT_MODULE_NAME ?? settings.PRODUCT_NAME);
+}
+
+async function validateVariant(root, templateDirectory, variant) {
+    process.env.APP_VARIANT = variant;
+    const sdk = runtime(root);
+    const { exp } = sdk.local("@expo/config").getConfig(root);
+    const platforms = ["ios"];
+    const { templateChecksum } = await sdk.cli("prebuild/updateFromTemplate").cloneTemplateAndCopyToProjectAsync({
+        projectRoot: root, platforms, exp, templateDirectory,
+        template: { type: "file", uri: require.resolve("expo/template.tgz") },
+    });
+    const cli = require.resolve("expo-modules-autolinking/bin/expo-modules-autolinking.js");
+    const resolved = JSON.parse(cp.execFileSync(process.execPath, [cli, "resolve", "--platform", "apple", "--json"],
+        { cwd: root, encoding: "utf8" }));
+    const bridges = resolved.modules.filter(mod => mod.packageName === "bubududu-calendar-widget");
+    assert.equal(bridges.length, 1);
+    const [bridge] = bridges;
+    assert.deepEqual(bridge.swiftModuleNames, ["BubuDuduCalendarWidget"]);
+    const hostName = variant === "prod" ? "BubuDudu" : "BubuDuduDev";
+    const bundle = variant === "prod" ? "com.vikeedough.bubududu" : "com.vikeedough.bubududu.dev";
+    assert.equal(exp.ios.bundleIdentifier, bundle);
+    for (let pass = 1; pass <= 2; pass++) {
+        await sdk.cli("prebuild/configureProjectAsync").configureProjectAsync(root, { platforms, exp, templateChecksum });
         const group = `group.${bundle}.calendar`;
-        const projectFile = files.find((file) => file.endsWith("project.pbxproj"));
-        const project = xcode.project(path.join(root, projectFile));
+        const project = xcode.project(path.join(root, "ios", hostName + ".xcodeproj/project.pbxproj"));
         project.parseSync();
-        const targets = Object.entries(project.pbxNativeTargetSection()).filter(([, target]) => target.name?.replaceAll('"', "") === "BubuDuduCalendarWidget");
+        const sections = project.hash.project.objects;
+        const host = project.getFirstTarget();
+        assert.equal(unquote(host.firstTarget.name), hostName);
+        for (const { buildSettings } of configurations(project, project.getFirstProject().firstProject)) {
+            assert.equal(buildSettings.PRODUCT_MODULE_NAME, undefined, "Module override must be extension-only");
+            assert.equal(buildSettings.SWIFT_MODULE_NAME, undefined, "Unexpected project-wide Swift module override");
+        }
+        for (const { buildSettings: settings } of configurations(project, host.firstTarget)) {
+            assert.equal(unquote(settings.PRODUCT_BUNDLE_IDENTIFIER), bundle);
+            assert.equal(unquote(settings.PRODUCT_NAME), hostName);
+            assert.equal(swiftModule(settings), hostName);
+        }
+        const targets = Object.entries(project.pbxNativeTargetSection()).filter(([, target]) => unquote(target.name) === widget);
         assert.equal(targets.length, 1);
         const [targetId, target] = targets[0];
-        const configList = project.pbxXCConfigurationList()[target.buildConfigurationList];
-        for (const ref of configList.buildConfigurations) {
-            const settings = project.pbxXCBuildConfigurationSection()[ref.value].buildSettings;
-            assert.equal(settings.PRODUCT_BUNDLE_IDENTIFIER.replaceAll('"', ""), `${bundle}.calendarwidget`);
+        assert.equal(unquote(target.productType), "com.apple.product-type.app-extension");
+        assert.equal(unquote(sections.PBXFileReference[target.productReference].path), widget + ".appex");
+        for (const { name, buildSettings: settings } of configurations(project, target)) {
+            assert.equal(unquote(settings.PRODUCT_NAME), widget);
+            const moduleName = swiftModule(settings);
+            assert.ok(!bridge.swiftModuleNames.includes(moduleName), `${variant} ${name} pass ${pass}: Swift module collision with ${moduleName}`);
+            assert.equal(unquote(settings.PRODUCT_MODULE_NAME), extensionModule);
+            assert.equal(moduleName, extensionModule);
+            assert.equal(unquote(settings.PRODUCT_BUNDLE_IDENTIFIER), `${bundle}.calendarwidget`);
+            assert.equal(unquote(settings.DEVELOPMENT_TEAM), "AX9XZY792A");
+            assert.equal(unquote(settings.CODE_SIGN_STYLE), "Automatic");
             assert.equal(settings.APPLICATION_EXTENSION_API_ONLY, "YES");
             assert.equal(String(settings.IPHONEOS_DEPLOYMENT_TARGET), "15.1");
         }
-        const sections = project.hash.project.objects;
         for (const [type, expected] of [["PBXSourcesBuildPhase", 2], ["PBXResourcesBuildPhase", 2], ["PBXFrameworksBuildPhase", 2]]) {
             const phaseIds = target.buildPhases.filter((ref) => sections[type]?.[ref.value]);
             assert.equal(phaseIds.length, 1, type);
@@ -62,17 +92,18 @@ async function validate() {
                 assert.ok(sections.PBXFileReference[buildFile.fileRef], `${type} file reference`);
             }
         }
-        const host = project.getFirstTarget();
-        assert.ok(host.firstTarget.dependencies.some((ref) => sections.PBXTargetDependency[ref.value]?.target === targetId));
-        assert.ok(Object.values(sections.PBXCopyFilesBuildPhase).some((phase) => phase.files?.some((ref) => sections.PBXBuildFile[ref.value]?.fileRef === target.productReference)), "embedded appex");
+        assert.equal(host.firstTarget.dependencies.filter(ref => sections.PBXTargetDependency[ref.value]?.target === targetId).length, 1);
+        const embedded = host.firstTarget.buildPhases.flatMap(ref => sections.PBXCopyFilesBuildPhase?.[ref.value]?.files ?? []);
+        assert.equal(embedded.filter(ref => sections.PBXBuildFile[ref.value]?.fileRef === target.productReference).length, 1);
         const directory = path.join(root, "ios/BubuDuduCalendarWidget");
         const info = plist.parse(fs.readFileSync(path.join(directory, "BubuDuduCalendarWidget-Info.plist"), "utf8"));
         const entitlements = plist.parse(fs.readFileSync(path.join(directory, "BubuDuduCalendarWidget.entitlements"), "utf8"));
         assert.equal(info.NSExtension.NSExtensionPointIdentifier, "com.apple.widgetkit-extension");
         assert.equal(info.CalendarWidgetAppGroup, group);
         assert.equal(info.CalendarWidgetURL, `${exp.scheme}://calendar-widget`);
-        const hostInfoFile = files.find((file) => file.endsWith("/Info.plist"));
-        const hostInfo = plist.parse(fs.readFileSync(path.join(root, hostInfoFile), "utf8"));
+        const hostInfo = plist.parse(fs.readFileSync(path.join(root, "ios", hostName, "Info.plist"), "utf8"));
+        const hostEntitlements = plist.parse(fs.readFileSync(path.join(root, "ios", hostName, hostName + ".entitlements"), "utf8"));
+        assert.deepEqual(hostEntitlements["com.apple.security.application-groups"], [group]);
         assert.equal(hostInfo.CalendarWidgetURL, `${exp.scheme}://calendar-widget`);
         assert.deepEqual(entitlements["com.apple.security.application-groups"], [group]);
         for (const font of info.UIAppFonts) assert.ok(fs.existsSync(path.join(directory, font)));
@@ -85,8 +116,39 @@ async function validate() {
             ".truncationMode(.tail)", "row >= 62 ? 3", "values.isExcludedFromBackup = true"]) assert.ok(swift.includes(snippet), snippet);
         assert.ok(swift.indexOf("try JSONEncoder().encode(target).write") < swift.indexOf("WidgetCenter.shared.reloadTimelines"));
         assert.doesNotMatch(swift, /Supabase|URLSession/);
-        console.log(`PASS ${variant}: extension, signing, sources, fonts, framework links, embedding, App Group and repeat generation`);
     }
-    console.log(`Generated iOS files: ${root}\nXcode compilation/device rendering must still be tested on macOS.`);
+    // Exercise the installer's production checks on the disposable project only.
+    if (variant === "prod") validateProject(root, sdk, true);
+    console.log(`PASS ${variant} Debug and Release, fresh and repeated generation, distinct Swift modules and embedded widget`);
 }
-validate().catch((error) => { console.error(error); process.exitCode = 1; });
+
+async function validate(variant) {
+    if (!variant) {
+        // Expo image-utils caches absolute paths by image hash for the life
+        // of the process. Each fresh project needs its own cache.
+        for (const name of ["prod", "dev"]) {
+            cp.execFileSync(process.execPath, [__filename, name], { stdio: "inherit" });
+        }
+        console.log("Xcode compilation and device rendering still require macOS.");
+        return;
+    }
+    assert.ok(["prod", "dev"].includes(variant));
+    const projectRoot = path.resolve(__dirname, "..");
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "BubuDudu-widget-"));
+    const root = path.join(temp, "project");
+    const modules = path.join(root, "node_modules");
+    try {
+        fs.mkdirSync(root);
+        for (const entry of ["app.config.js", "app.json", "package.json", "eas.json", "constants", "plugins", "widgets", "assets", "modules"]) {
+            fs.cpSync(path.join(projectRoot, entry), path.join(root, entry), {
+                recursive: true, filter: source => !["build", "node_modules", ".gradle"].includes(path.basename(source)),
+            });
+        }
+        fs.symlinkSync(path.join(projectRoot, "node_modules"), modules, process.platform === "win32" ? "junction" : "dir");
+        await validateVariant(root, path.join(temp, "template"), variant);
+    } finally {
+        if (fs.lstatSync(modules, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(modules);
+        fs.rmSync(temp, { recursive: true, force: true });
+    }
+}
+validate(process.argv[2]).catch((error) => { console.error(error); process.exitCode = 1; });

@@ -342,6 +342,18 @@ Widgets use the existing cream `backgroundPink`, olive `darkGreenText`, warm `br
 
 `plugins/with-calendar-widget.js` generates an embedded `BubuDuduCalendarWidget` target with sources from `widgets/calendar/ios/CalendarWidget.swift`, palette constants generated from `constants/colors.ts`, Raleway regular/bold resources, App Group entitlements, WidgetKit/SwiftUI frameworks and signing settings. It configures EAS's extension metadata so the extension and App Group can be provisioned. Host and extension share a variant-specific App Group. `modules/calendar-widget/ios/CalendarWidgetModule.swift` atomically writes the minimal JSON payload and asks WidgetKit to reload its timeline. Widget code has no Expo JS runtime, auth session, Supabase client or asynchronous network queries.
 
+The host's generated `ExpoModulesProvider.swift` imports the Swift bridge and registers `CalendarWidgetModule.self` in Debug and Release. The widget extension builds separately and contains no such class. Swift normally derives a target's module name from its product name. Using that default for the extension gives two Swift modules the same name, so the host can resolve the extension when it needs the bridge. The plugin explicitly sets `PRODUCT_MODULE_NAME` on the extension in both configurations and both app variants.
+
+| Identity | Value and purpose |
+| --- | --- |
+| CocoaPods specification and bridge Swift import | `BubuDuduCalendarWidget` provides the public Swift class `CalendarWidgetModule` |
+| Expo runtime module | `Name("BubuDuduCalendarWidget")` matches the JavaScript native module lookup |
+| WidgetKit target and `PRODUCT_NAME` | `BubuDuduCalendarWidget` builds the embedded `BubuDuduCalendarWidget.appex` |
+| Extension Swift module | `BubuDuduCalendarWidgetExtension` keeps the extension's compiled declarations separate |
+| WidgetKit kind | `BubuDuduCalendar` identifies the timeline that the host reloads |
+
+Keep the extension module override separate from the bundle identifiers, signing settings and App Groups above. Existing widgets continue to use `calendar-widget.json` and `calendar-month.json`.
+
 WidgetKit generates 35 local entries from one on-disk payload. Each entry uses the actual Singapore date and the pinned month if present. WidgetKit requests another timeline after the last interval. Reload timing remains under OS control.
 
 ### Android implementation and rollover
@@ -382,7 +394,9 @@ npm run android:dev
 
 Android production/preview: `npm run prebuild:android:prod`, then `npm run android:prod` for a local device, or `npx eas-cli build --platform android --profile preview` / `--profile production` for a cloud native build. A bundled preview/production build is needed for reliable killed-app headless updates. EAS generates native projects via `.easignore`. No cloud build/upload was run for this task.
 
-iOS requires macOS, Xcode, CocoaPods, an Apple developer team and App Group capability/provisioning for the selected host/extension identifiers:
+For weekly iPhone installs, use the [Finder installer and migration guide](ios-installation.md). The installer generates a separate production project under `~/Library/Developer/BubuDuduInstaller/project/`, checks the embedded widget, bridge, fonts, palette and App Group, and reuses the project between installs. Use `rebuildbubududu.command` for manual troubleshooting.
+
+For manual iOS development, use macOS, Xcode, CocoaPods, an Apple developer team and App Group capability/provisioning for the selected host/extension identifiers.
 
 ```sh
 npm ci
@@ -395,7 +409,7 @@ npx pod-install
 npm run ios:dev -- --device
 ```
 
-For a clean native rebuild using the existing installer workflow: `npx cross-env APP_VARIANT=prod expo prebuild --clean --platform ios`, then `npx cross-env APP_VARIANT=prod expo run:ios --device --configuration Release`. The existing `installbubududu.command` remains valid. In Xcode, open the generated `.xcworkspace`, verify both host and `BubuDuduCalendarWidget` target use your team and their matching App Group capability, then build/archive the **host app scheme**; the extension is a target dependency and embedded product. If using EAS: `npx eas-cli build --platform ios --profile development` or `--profile production`. The plugin exposes extension provisioning metadata; register/allow the selected App Group if prompted by Apple/EAS. These signing/build steps were not executed on this Windows host.
+In Xcode, open the generated `.xcworkspace`, verify both host and `BubuDuduCalendarWidget` target use your team and their matching App Group capability, then build/archive the **host app scheme**. The extension is a target dependency and embedded product. For existing EAS workflows use `npx eas-cli build --platform ios --profile development` or `--profile production`. The plugin exposes extension provisioning metadata. Register/allow the selected App Group if prompted by Apple/EAS. These signing/build steps were not executed on this Windows host.
 
 ### Validation and physical-device checklist
 
@@ -410,7 +424,16 @@ npx --yes deno test supabase/functions/_shared/calendar.test.ts supabase/functio
 git diff --check
 ```
 
-`scripts/validate-ios-calendar-widget.cjs` runs Expo's actual config mod compiler in an ignored isolated copy, twice for each dev/prod variant. It asserts target uniqueness, source/resource/framework references, host dependency and extension embedding, signing settings, App Group metadata, font files and supported families. This checks native configuration generation on Windows; it does **not** compile Swift, run CocoaPods or verify rendering. Expo's CLI refuses iOS prebuild on Windows, so use macOS for a real iOS build.
+`npm run validate:widgets:ios` creates a temporary project for each variant from Expo's installed SDK 54 template. It checks the first and second config passes, including the Debug and Release module names against actual Apple autolinking output, the host identity, the embedded product, target dependencies, signing, App Groups, sources, frameworks, fonts and widget families. It also runs the installer's production project checks. The temporary projects are removed on success or failure.
+
+`tests/scripts/calendar-widget-ios.test.ts` checks the local registration, podspec and Swift declaration, generates a temporary provider using the installed Expo CLI tooling, and verifies its imports and class references in both configurations. The installer tests cover one native regeneration and Pods refresh after the plugin update, followed by reuse. These checks run on Windows. They cannot establish which Swift module Xcode loads or whether the signed app compiles and runs.
+
+#### Verify the Swift correction on the MacBook
+
+1. Once the changes are on `origin/main`, follow [Safe migration](ios-installation.md#safe-migration) for the old checkout. Keep the installed app and its data. Connect and unlock the iPhone, then double-click the updated `installbubududu.command` and choose the phone.
+2. Confirm that the first run generates iOS and installs Pods. A healthy existing workspace can reuse npm dependencies. Verify a successful Release build and installation, then disconnect and cold-launch the app. Check the existing session, a known calendar event, widget refresh, month navigation and taps.
+3. If compilation fails, preserve `~/Library/Developer/BubuDuduInstaller/latest.log` and the private `project/.expo/xcodebuild*.log` before retrying. Check the earliest compiler error. In `project/ios/BubuDudu.xcworkspace`, inspect Release **Product Module Name** on the widget target and the bridge pod. Expect `BubuDuduCalendarWidgetExtension` and `BubuDuduCalendarWidget` respectively. The host provider in `ios/Pods/Target Support Files/Pods-BubuDudu/` should import the bridge. Never edit the generated provider.
+4. Repeat the normal installation on the same commit. Confirm that npm, native generation and Pods are reused, and the widget still works.
 
 Validation on 5 October 2026: **483 Jest tests in 46 suites passed**; **32 Deno Calendar/digest/Finance tests passed** with mocked sends; Calendar/widget TypeScript passed; both Android/iOS production Hermes JavaScript exports succeeded; iOS mod generation/graph validation passed for dev and prod; Android dev prebuild and `:app:assembleDebug` with arm64 succeeded (552 tasks), including the Kotlin module and widget library. Full-repository `tsc --noEmit` still reports existing Deno/import-extension errors and a `usePullToRefresh` test typing error; the scoped app check excludes those unrelated contexts. No real Telegram message, Supabase migration, SQL regression run, cloud build, deployment or physical widget rendering occurred.
 

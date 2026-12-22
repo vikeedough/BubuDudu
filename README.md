@@ -16,6 +16,10 @@ Start future codebase-reading chats with:
 
 ## Setup
 
+For weekly iPhone installation, follow the [iOS installation guide](docs/ios-installation.md). Use the safe migration steps before launching from an older checkout. The Finder installer prepares its own dependencies.
+
+Use these commands for local development.
+
 ```bash
 npm install
 npm run start

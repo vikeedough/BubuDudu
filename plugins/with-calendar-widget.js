@@ -142,6 +142,8 @@ module.exports = function withCalendarWidget(config) {
             const hostRef = hostList.buildConfigurations.find((value) => value.comment === entry.name);
             const host = hostRef ? hostConfigs[hostRef.value].buildSettings : {};
             Object.assign(entry.buildSettings, {
+                // The host imports BubuDuduCalendarWidget from the Expo bridge pod.
+                PRODUCT_MODULE_NAME: "BubuDuduCalendarWidgetExtension",
                 PRODUCT_BUNDLE_IDENTIFIER: `"${bundle}.calendarwidget"`, SWIFT_VERSION: "5.0", IPHONEOS_DEPLOYMENT_TARGET: "15.1", TARGETED_DEVICE_FAMILY: '"1,2"',
                 CODE_SIGN_ENTITLEMENTS: `${TARGET}/${TARGET}.entitlements`, INFOPLIST_FILE: `${TARGET}/${TARGET}-Info.plist`,
                 CURRENT_PROJECT_VERSION: host.CURRENT_PROJECT_VERSION ?? "1", MARKETING_VERSION: host.MARKETING_VERSION ?? config.version,

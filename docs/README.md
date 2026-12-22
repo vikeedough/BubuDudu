@@ -19,6 +19,8 @@ Start here when a future chat needs to understand the project quickly.
 
 Gallery storage implementation and manual rollout: [gallery-storage.md](gallery-storage.md).
 
+For the Finder installer, first-time migration, Apple provisioning and performance checks, see [iOS installation](ios-installation.md).
+
 ## Current App Shape
 
 BubuDudu is an Expo Router React Native app for a shared couple space. It uses Supabase Auth, Postgres, Storage, and Edge Functions, plus local SQLite and Zustand for offline-first feature state.
